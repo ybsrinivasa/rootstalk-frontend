@@ -408,7 +408,7 @@ function ReportView({ report }: { report: Report }) {
                   <div className="text-xs font-medium text-slate-700 mb-1">
                     {col} — {matched}/{rowsWith} rows matched
                     <span className="text-slate-500 font-normal">
-                      {' '}({(pct * 100).toFixed(0)}%){unmatched > 0 && ` · ${unmatched} unmatched`}
+                      {' '}({pct.toFixed(1)}%){unmatched > 0 && ` · ${unmatched} unmatched`}
                     </span>
                   </div>
                   {unmatchedValues.length > 0 && (
