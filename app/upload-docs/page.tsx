@@ -18,15 +18,44 @@ interface ReportSummary {
   error_count?: number
   warning_count?: number
   auto_correction_count?: number
-  cosh_match_rate?: Record<string, { matched: number; unmatched: number }>
+}
+
+interface ReportIssue {
+  row?: number
+  field?: string
+  rule?: string
+  message: string
+}
+
+interface AutoCorrection {
+  row?: number
+  field?: string
+  from?: unknown
+  to?: unknown
+  reason?: string
+}
+
+interface CoshUnmatchedValue {
+  value: string
+  row_count?: number
+  rows?: number[]
+  suggestions?: string[]
+}
+
+interface CoshColumnMatch {
+  rows_with_value?: number
+  matched?: number
+  unmatched?: number
+  match_pct?: number
+  unmatched_values?: CoshUnmatchedValue[]
 }
 
 interface Report {
   summary?: ReportSummary
-  errors?: Array<{ row?: number; code: string; message: string; column?: string; value?: unknown }>
-  warnings?: Array<{ row?: number; code: string; message: string; column?: string; value?: unknown }>
-  auto_corrections?: Array<{ row?: number; column: string; from: unknown; to: unknown; reason?: string }>
-  cosh_match?: Record<string, Array<{ value: string; matched_to?: string | null; suggestions?: string[] }>>
+  errors?: ReportIssue[]
+  warnings?: ReportIssue[]
+  auto_corrections?: AutoCorrection[]
+  cosh_match?: Record<string, CoshColumnMatch>
 }
 
 interface UploadedDoc {
@@ -324,48 +353,22 @@ export default function UploadDocsPage() {
 // ─── Report viewer ───────────────────────────────────────────────────
 
 function ReportView({ report }: { report: Report }) {
-  const errors = report.errors || []
-  const warnings = report.warnings || []
-  const autoC = report.auto_corrections || []
-  const cosh = report.cosh_match || {}
+  const errors = Array.isArray(report.errors) ? report.errors : []
+  const warnings = Array.isArray(report.warnings) ? report.warnings : []
+  const autoC = Array.isArray(report.auto_corrections) ? report.auto_corrections : []
+  const cosh = (report.cosh_match && typeof report.cosh_match === 'object') ? report.cosh_match : {}
 
   return (
     <div className="px-5 pb-4 bg-slate-50/50 border-t border-slate-100">
       {errors.length > 0 && (
         <Section title={`Errors (${errors.length})`} tone="red">
-          <ul className="text-xs space-y-1">
-            {errors.slice(0, 50).map((e, i) => (
-              <li key={i} className="text-slate-700">
-                <span className="font-mono text-slate-500">
-                  {e.row != null ? `row ${e.row}` : 'file'}
-                  {e.column ? ` · ${e.column}` : ''}:
-                </span>{' '}
-                {e.message}
-              </li>
-            ))}
-            {errors.length > 50 && (
-              <li className="text-slate-400 italic">…and {errors.length - 50} more; full list in the downloaded normalised file.</li>
-            )}
-          </ul>
+          <IssueList items={errors} cap={50} tailLabel="more; full list in the downloaded normalised file." />
         </Section>
       )}
 
       {warnings.length > 0 && (
         <Section title={`Warnings (${warnings.length})`} tone="amber">
-          <ul className="text-xs space-y-1">
-            {warnings.slice(0, 50).map((w, i) => (
-              <li key={i} className="text-slate-700">
-                <span className="font-mono text-slate-500">
-                  {w.row != null ? `row ${w.row}` : 'file'}
-                  {w.column ? ` · ${w.column}` : ''}:
-                </span>{' '}
-                {w.message}
-              </li>
-            ))}
-            {warnings.length > 50 && (
-              <li className="text-slate-400 italic">…and {warnings.length - 50} more.</li>
-            )}
-          </ul>
+          <IssueList items={warnings} cap={50} tailLabel="more." />
         </Section>
       )}
 
@@ -375,10 +378,11 @@ function ReportView({ report }: { report: Report }) {
             {autoC.slice(0, 50).map((a, i) => (
               <li key={i} className="text-slate-700">
                 <span className="font-mono text-slate-500">
-                  row {a.row} · {a.column}:
+                  {a.row != null ? `row ${a.row}` : 'file'}
+                  {a.field ? ` · ${a.field}` : ''}:
                 </span>{' '}
-                <span className="line-through text-slate-400">{String(a.from)}</span>{' → '}
-                <span className="text-emerald-700 font-medium">{String(a.to)}</span>
+                <span className="line-through text-slate-400">{String(a.from ?? '')}</span>{' → '}
+                <span className="text-emerald-700 font-medium">{String(a.to ?? '')}</span>
                 {a.reason && <span className="text-slate-500"> — {a.reason}</span>}
               </li>
             ))}
@@ -392,28 +396,38 @@ function ReportView({ report }: { report: Report }) {
       {Object.keys(cosh).length > 0 && (
         <Section title="Cosh catalog match" tone="slate">
           <div className="space-y-3">
-            {Object.entries(cosh).map(([col, items]) => {
-              const matched = items.filter(x => x.matched_to).length
-              const unmatched = items.length - matched
+            {Object.entries(cosh).map(([col, summary]) => {
+              const s = (summary && typeof summary === 'object') ? summary : {}
+              const matched = s.matched ?? 0
+              const unmatched = s.unmatched ?? 0
+              const pct = s.match_pct ?? 0
+              const rowsWith = s.rows_with_value ?? 0
+              const unmatchedValues = Array.isArray(s.unmatched_values) ? s.unmatched_values : []
               return (
                 <div key={col}>
                   <div className="text-xs font-medium text-slate-700 mb-1">
-                    {col} — {matched} matched · {unmatched} unmatched
+                    {col} — {matched}/{rowsWith} rows matched
+                    <span className="text-slate-500 font-normal">
+                      {' '}({(pct * 100).toFixed(0)}%){unmatched > 0 && ` · ${unmatched} unmatched`}
+                    </span>
                   </div>
-                  {unmatched > 0 && (
+                  {unmatchedValues.length > 0 && (
                     <ul className="text-xs space-y-0.5 pl-3">
-                      {items.filter(x => !x.matched_to).slice(0, 20).map((x, i) => (
+                      {unmatchedValues.slice(0, 20).map((v, i) => (
                         <li key={i} className="text-slate-700">
-                          <span className="font-mono text-amber-700">{x.value}</span>
-                          {x.suggestions && x.suggestions.length > 0 && (
+                          <span className="font-mono text-amber-700">{v.value}</span>
+                          {v.row_count != null && (
+                            <span className="text-slate-400"> ×{v.row_count}</span>
+                          )}
+                          {Array.isArray(v.suggestions) && v.suggestions.length > 0 && (
                             <span className="text-slate-500">
-                              {' '}— suggestions: {x.suggestions.join(', ')}
+                              {' '}— did you mean: {v.suggestions.join(', ')}?
                             </span>
                           )}
                         </li>
                       ))}
-                      {unmatched > 20 && (
-                        <li className="text-slate-400 italic">…and {unmatched - 20} more.</li>
+                      {unmatchedValues.length > 20 && (
+                        <li className="text-slate-400 italic">…and {unmatchedValues.length - 20} more unique values.</li>
                       )}
                     </ul>
                   )}
@@ -428,6 +442,26 @@ function ReportView({ report }: { report: Report }) {
         <p className="text-xs text-slate-400 py-3">Clean upload — no issues to report.</p>
       )}
     </div>
+  )
+}
+
+function IssueList({ items, cap, tailLabel }: { items: ReportIssue[]; cap: number; tailLabel: string }) {
+  return (
+    <ul className="text-xs space-y-1">
+      {items.slice(0, cap).map((e, i) => (
+        <li key={i} className="text-slate-700">
+          <span className="font-mono text-slate-500">
+            {e.row != null ? `row ${e.row}` : 'file'}
+            {e.field ? ` · ${e.field}` : ''}
+            {e.rule ? ` [${e.rule}]` : ''}:
+          </span>{' '}
+          {e.message}
+        </li>
+      ))}
+      {items.length > cap && (
+        <li className="text-slate-400 italic">…and {items.length - cap} {tailLabel}</li>
+      )}
+    </ul>
   )
 }
 
