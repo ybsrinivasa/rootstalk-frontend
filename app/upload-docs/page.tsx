@@ -69,6 +69,8 @@ interface UploadedDoc {
   original_filename: string
   original_s3_url: string
   normalised_s3_url: string | null
+  published_at: string | null
+  published_by_user_id: string | null
   summary: ReportSummary
   report: Report
 }
@@ -89,6 +91,9 @@ export default function UploadDocsPage() {
   const [expanded, setExpanded] = useState<string | null>(null)
   const [historyCrop, setHistoryCrop] = useState<string | null>(null)
   const [history, setHistory] = useState<UploadedDoc[]>([])
+
+  // Publish-to-CP action per row (shared across list + history drawer).
+  const [publishingId, setPublishingId] = useState<string | null>(null)
 
   async function load() {
     try {
@@ -158,6 +163,30 @@ export default function UploadDocsPage() {
     // S3 URLs are public-read per the module convention — open in a
     // new tab so the browser handles the download natively.
     window.open(data.url, '_blank', 'noopener')
+  }
+
+  async function togglePublish(doc: UploadedDoc) {
+    setPublishingId(doc.id)
+    try {
+      const action = doc.published_at ? 'unpublish-from-cp' : 'publish-to-cp'
+      await api.post(`/admin/upload-docs/${doc.id}/${action}`)
+      await load()
+      // If the history drawer is open for this doc's crop, refresh it
+      // too so the chip updates in place.
+      if (historyCrop && doc.crop_cosh_id === historyCrop) {
+        await openHistory(historyCrop)
+      }
+    } catch (err: unknown) {
+      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+      const msg = typeof detail === 'string'
+        ? detail
+        : (detail && typeof detail === 'object' && 'message' in detail)
+          ? String((detail as { message: unknown }).message)
+          : 'Action failed.'
+      alert(msg)
+    } finally {
+      setPublishingId(null)
+    }
   }
 
   return (
@@ -241,6 +270,7 @@ export default function UploadDocsPage() {
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-sm font-medium text-slate-900">{crop?.name_en ?? d.crop_cosh_id}</span>
                     <span className="text-xs text-slate-500 bg-slate-100 px-2 py-0.5 rounded">v{d.version}</span>
+                    <PublishChip doc={d} />
                     <span className="text-xs text-slate-500">{d.original_filename}</span>
                   </div>
                   <div className="flex items-center gap-2 mt-1 text-xs text-slate-500">
@@ -267,6 +297,18 @@ export default function UploadDocsPage() {
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    onClick={e => { e.stopPropagation(); togglePublish(d) }}
+                    disabled={publishingId === d.id}
+                    className={`text-xs font-medium px-3 py-1 rounded-md disabled:opacity-50 ${
+                      d.published_at
+                        ? 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    }`}>
+                    {publishingId === d.id
+                      ? '…'
+                      : d.published_at ? 'Unpublish' : 'Publish to CP'}
+                  </button>
                   <button
                     onClick={e => { e.stopPropagation(); downloadUrl(d.id, 'original') }}
                     className="text-xs text-slate-600 hover:text-blue-600 underline">
@@ -324,11 +366,19 @@ export default function UploadDocsPage() {
                           }`}>
                             {h.status}
                           </span>
+                          <PublishChip doc={h} />
                           <span className="text-xs text-slate-500">{h.original_filename}</span>
                         </div>
                         <p className="text-xs text-slate-500 mt-0.5">{new Date(h.uploaded_at).toLocaleString()}</p>
                       </div>
                       <div className="flex gap-2 shrink-0">
+                        {/* History drawer intentionally omits the
+                            Publish/Unpublish toggle — only the
+                            latest version per crop is publishable
+                            (422 not_current_version from backend
+                            would reject SUPERSEDED rows). The chip
+                            still renders here so the SA can see
+                            which historical version was once live. */}
                         <button
                           onClick={() => downloadUrl(h.id, 'original')}
                           className="text-xs text-slate-600 hover:text-blue-600 underline">Original</button>
@@ -462,6 +512,24 @@ function IssueList({ items, cap, tailLabel }: { items: ReportIssue[]; cap: numbe
         <li className="text-slate-400 italic">…and {items.length - cap} {tailLabel}</li>
       )}
     </ul>
+  )
+}
+
+function PublishChip({ doc }: { doc: UploadedDoc }) {
+  if (doc.published_at) {
+    const when = new Date(doc.published_at).toLocaleDateString()
+    return (
+      <span
+        title={`Published to CP on ${new Date(doc.published_at).toLocaleString()}`}
+        className="text-xs px-2 py-0.5 rounded-full font-medium bg-emerald-100 text-emerald-700">
+        Published · {when}
+      </span>
+    )
+  }
+  return (
+    <span className="text-xs px-2 py-0.5 rounded-full font-medium bg-slate-100 text-slate-500">
+      Draft
+    </span>
   )
 }
 
