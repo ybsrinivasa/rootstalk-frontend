@@ -75,17 +75,30 @@ interface UploadedDoc {
   report: Report
 }
 
+// Sentinel used as a history-drawer key for doc types that aren't
+// crop-scoped (Label Claim docs span all crops). The drawer's key
+// field was originally `historyCrop: string` — we reuse that for
+// both crop and sentinel.
+const LC_INSECTICIDE_KEY = '__label_claim_insecticide__'
+
 export default function UploadDocsPage() {
   const [crops, setCrops] = useState<CoshCrop[]>([])
   const [docs, setDocs] = useState<UploadedDoc[]>([])
+  const [liDocs, setLiDocs] = useState<UploadedDoc[]>([])
   const [loading, setLoading] = useState(true)
 
-  // Upload form
+  // Upload form (Crop Health Advisory)
   const [cropId, setCropId] = useState('')
   const [file, setFile] = useState<File | null>(null)
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState('')
   const [lastUploadId, setLastUploadId] = useState<string | null>(null)
+
+  // Upload form (Label Claim · Insecticides) — no crop picker
+  const [liFile, setLiFile] = useState<File | null>(null)
+  const [liUploading, setLiUploading] = useState(false)
+  const [liUploadError, setLiUploadError] = useState('')
+  const [liLastUploadId, setLiLastUploadId] = useState<string | null>(null)
 
   // Expanded report row + history drawer
   const [expanded, setExpanded] = useState<string | null>(null)
@@ -97,12 +110,14 @@ export default function UploadDocsPage() {
 
   async function load() {
     try {
-      const [c, d] = await Promise.all([
+      const [c, d, l] = await Promise.all([
         api.get<CoshCrop[]>('/admin/cosh/crops'),
         api.get<UploadedDoc[]>('/admin/upload-docs/crop-health'),
+        api.get<UploadedDoc[]>('/admin/upload-docs/label-claim-insecticide'),
       ])
       setCrops(c.data)
       setDocs(d.data)
+      setLiDocs(l.data)
     } finally { setLoading(false) }
   }
 
@@ -156,6 +171,42 @@ export default function UploadDocsPage() {
     setHistory(data)
   }
 
+  async function openLabelClaimInsecticideHistory() {
+    setHistoryCrop(LC_INSECTICIDE_KEY); setHistory([])
+    const { data } = await api.get<UploadedDoc[]>(
+      '/admin/upload-docs/label-claim-insecticide/history',
+    )
+    setHistory(data)
+  }
+
+  async function doUploadLabelClaimInsecticide() {
+    if (!liFile) {
+      setLiUploadError('Pick an .xlsx file.')
+      return
+    }
+    setLiUploading(true); setLiUploadError('')
+    try {
+      const fd = new FormData()
+      fd.append('file', liFile)
+      const { data } = await api.post<UploadedDoc>(
+        '/admin/upload-docs/label-claim-insecticide', fd,
+        { headers: { 'Content-Type': 'multipart/form-data' } },
+      )
+      setLiLastUploadId(data.id)
+      setExpanded(data.id)
+      setLiFile(null)
+      const input = document.getElementById('upload-li-xlsx') as HTMLInputElement | null
+      if (input) input.value = ''
+      await load()
+    } catch (err: unknown) {
+      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+      if (typeof detail === 'string') setLiUploadError(detail)
+      else if (detail && typeof detail === 'object' && 'message' in detail) {
+        setLiUploadError(String((detail as { message: unknown }).message))
+      } else setLiUploadError('Upload failed. Check the console.')
+    } finally { setLiUploading(false) }
+  }
+
   async function downloadUrl(docId: string, which: 'original' | 'normalised') {
     const { data } = await api.get<{ url: string; filename: string }>(
       `/admin/upload-docs/${docId}/${which}`,
@@ -171,9 +222,11 @@ export default function UploadDocsPage() {
       const action = doc.published_at ? 'unpublish-from-cp' : 'publish-to-cp'
       await api.post(`/admin/upload-docs/${doc.id}/${action}`)
       await load()
-      // If the history drawer is open for this doc's crop, refresh it
-      // too so the chip updates in place.
-      if (historyCrop && doc.crop_cosh_id === historyCrop) {
+      // If the history drawer is open, refresh it too so the chip
+      // updates in place — dispatch based on doc_type.
+      if (historyCrop === LC_INSECTICIDE_KEY && doc.doc_type === 'LABEL_CLAIM_INSECTICIDE') {
+        await openLabelClaimInsecticideHistory()
+      } else if (historyCrop && doc.crop_cosh_id === historyCrop) {
         await openHistory(historyCrop)
       }
     } catch (err: unknown) {
@@ -335,6 +388,128 @@ export default function UploadDocsPage() {
         })}
       </div>
 
+      {/* ── Label Claim · Insecticides — upload form ─────────────── */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 mt-8 mb-6">
+        <h2 className="text-base font-semibold text-slate-900">Label Claim · Insecticides</h2>
+        <p className="text-xs text-slate-500 mt-0.5 mb-4">
+          Upload the CIBRC insecticide label-claim xlsx (one master file
+          covers every crop). Validation + normalisation runs in one step;
+          the old version (if any) moves to history.
+        </p>
+        <div className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-3 items-end">
+          <label className="block">
+            <span className="text-xs font-medium text-slate-700">Excel file (.xlsx)</span>
+            <input
+              id="upload-li-xlsx"
+              type="file"
+              accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              onChange={e => setLiFile(e.target.files?.[0] || null)}
+              className="mt-1 w-full text-sm file:mr-3 file:py-2 file:px-3 file:rounded-md file:border-0 file:bg-slate-100 file:text-slate-700 hover:file:bg-slate-200"
+            />
+          </label>
+          <button
+            onClick={doUploadLabelClaimInsecticide}
+            disabled={liUploading || !liFile}
+            className="shrink-0 h-10 text-sm bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-medium px-4 rounded-lg">
+            {liUploading ? 'Uploading…' : 'Upload'}
+          </button>
+        </div>
+        {liUploadError && (
+          <p className="text-xs text-red-600 mt-3">✗ {liUploadError}</p>
+        )}
+        {liLastUploadId && !liUploadError && !liUploading && (
+          <p className="text-xs text-emerald-700 mt-3">
+            ✓ Uploaded. Expand the row below to see the report.
+          </p>
+        )}
+      </div>
+
+      {/* ── Label Claim · Insecticides — current document ────────── */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden mb-6">
+        <div className="px-5 py-3 border-b border-slate-200 bg-slate-50">
+          <h2 className="text-sm font-semibold text-slate-800">Current Label Claim · Insecticides document</h2>
+        </div>
+        {loading ? (
+          <p className="text-center py-12 text-slate-400 text-sm">Loading…</p>
+        ) : liDocs.length === 0 ? (
+          <p className="text-center py-12 text-slate-400 text-sm">No document yet. Upload one above.</p>
+        ) : liDocs.map(d => {
+          const isExpanded = expanded === d.id
+          const s = d.summary || {}
+          const errBadge = (s.error_count ?? 0) > 0
+          const warnBadge = (s.warning_count ?? 0) > 0
+          return (
+            <div key={d.id} className="border-b border-slate-100 last:border-0">
+              <div
+                className="px-5 py-3 flex items-center justify-between gap-4 cursor-pointer hover:bg-slate-50"
+                onClick={() => setExpanded(isExpanded ? null : d.id)}>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-sm font-medium text-slate-900">Insecticides</span>
+                    <span className="text-xs text-slate-500 bg-slate-100 px-2 py-0.5 rounded">v{d.version}</span>
+                    <PublishChip doc={d} />
+                    <span className="text-xs text-slate-500">{d.original_filename}</span>
+                  </div>
+                  <div className="flex items-center gap-2 mt-1 text-xs text-slate-500">
+                    <span>{new Date(d.uploaded_at).toLocaleString()}</span>
+                    <span>·</span>
+                    <span>{s.row_count ?? 0} rows</span>
+                    {errBadge && (
+                      <span className="ml-1 text-red-600">
+                        {s.error_count} error{(s.error_count ?? 0) > 1 ? 's' : ''}
+                      </span>
+                    )}
+                    {warnBadge && (
+                      <span className="ml-1 text-amber-700">
+                        {s.warning_count} warning{(s.warning_count ?? 0) > 1 ? 's' : ''}
+                      </span>
+                    )}
+                    {(s.auto_correction_count ?? 0) > 0 && (
+                      <span className="ml-1 text-sky-700">
+                        {s.auto_correction_count} auto-correction{(s.auto_correction_count ?? 0) > 1 ? 's' : ''}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    onClick={e => { e.stopPropagation(); togglePublish(d) }}
+                    disabled={publishingId === d.id}
+                    className={`text-xs font-medium px-3 py-1 rounded-md disabled:opacity-50 ${
+                      d.published_at
+                        ? 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    }`}>
+                    {publishingId === d.id
+                      ? '…'
+                      : d.published_at ? 'Unpublish' : 'Publish to CP'}
+                  </button>
+                  <button
+                    onClick={e => { e.stopPropagation(); downloadUrl(d.id, 'original') }}
+                    className="text-xs text-slate-600 hover:text-blue-600 underline">
+                    Original
+                  </button>
+                  {d.normalised_s3_url && (
+                    <button
+                      onClick={e => { e.stopPropagation(); downloadUrl(d.id, 'normalised') }}
+                      className="text-xs text-slate-600 hover:text-blue-600 underline">
+                      Normalised
+                    </button>
+                  )}
+                  <button
+                    onClick={e => { e.stopPropagation(); openLabelClaimInsecticideHistory() }}
+                    className="text-xs text-slate-500 hover:text-slate-800 underline">
+                    History
+                  </button>
+                  <span className="text-slate-400 text-sm">{isExpanded ? '▾' : '▸'}</span>
+                </div>
+              </div>
+              {isExpanded && <ReportView report={d.report} />}
+            </div>
+          )
+        })}
+      </div>
+
       {/* ── History drawer ────────────────────────────────────────── */}
       {historyCrop && (
         <div
@@ -345,7 +520,9 @@ export default function UploadDocsPage() {
             onClick={e => e.stopPropagation()}>
             <div className="sticky top-0 bg-white px-5 py-3 border-b border-slate-200 flex items-center justify-between">
               <h3 className="text-base font-semibold text-slate-900">
-                History — {cropById.get(historyCrop)?.name_en ?? historyCrop}
+                History — {historyCrop === LC_INSECTICIDE_KEY
+                  ? 'Label Claim · Insecticides'
+                  : (cropById.get(historyCrop)?.name_en ?? historyCrop)}
               </h3>
               <button onClick={() => setHistoryCrop(null)} className="text-slate-500 hover:text-slate-800">✕</button>
             </div>
