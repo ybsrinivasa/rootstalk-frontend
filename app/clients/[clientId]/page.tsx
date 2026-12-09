@@ -98,6 +98,9 @@ export default function ClientDetailPage() {
   const [linkedMfrs, setLinkedMfrs] = useState<{ cosh_id: string; name: string }[]>([])
   const [savingLinkedMfrs, setSavingLinkedMfrs] = useState(false)
   const [linkedMfrsSearch, setLinkedMfrsSearch] = useState('')
+  // Phase 5 Chunk E — toast after a manufacturer-link save reporting
+  // how many Own Brand auto-attaches fired on DRAFT practices.
+  const [retroAttachToast, setRetroAttachToast] = useState<string | null>(null)
   // Per-client CA table (2026-07-07)
   const [showCAs, setShowCAs] = useState(false)
   const [cas, setCAs] = useState<CARow[]>([])
@@ -128,11 +131,30 @@ export default function ClientDetailPage() {
 
   async function saveLinkedManufacturers(nextIds: string[]) {
     setSavingLinkedMfrs(true)
+    setRetroAttachToast(null)
     try {
-      await api.put(`/admin/clients/${clientId}/manufacturers`, { cosh_ids: nextIds })
+      const r0 = await api.put<{
+        client_id: string
+        cosh_ids: string[]
+        retro_attach?: {
+          practices_attached: number
+          by_sprec: { sp_id: string; count: number }[]
+        }
+      }>(`/admin/clients/${clientId}/manufacturers`, { cosh_ids: nextIds })
       // Re-fetch so names are consistent with Cosh master
       const r = await api.get<{ cosh_id: string; name: string }[]>(`/admin/clients/${clientId}/manufacturers`)
       setLinkedMfrs(r.data)
+      // Phase 5 Chunk E (2026-12-09) — surface the retro-attach count
+      // so the SA sees how many Input practices just picked up an
+      // Own Brand. Zero → no toast (cleaner).
+      const n = r0.data.retro_attach?.practices_attached || 0
+      if (n > 0) {
+        const sps = r0.data.retro_attach?.by_sprec?.length || 0
+        setRetroAttachToast(
+          `${n} DRAFT Input practice${n === 1 ? '' : 's'} auto-attached to an Own Brand ` +
+          `across ${sps} SpRec DRAFT${sps === 1 ? '' : 's'}.`
+        )
+      }
     } catch {
       // keep local state on failure; user retries
     } finally {
@@ -728,8 +750,18 @@ export default function ClientDetailPage() {
               {editForm.is_manufacturer && (
                 <div className="border-t border-slate-100 pt-4">
                   <label className="block text-xs font-medium text-slate-600 mb-2">
-                    Linked Manufacturers <span className="text-slate-400 font-normal">(for Soil Nutrient product catalog)</span>
+                    Linked Manufacturers <span className="text-slate-400 font-normal">(for Soil Nutrient product catalog + Brand List auto-attach)</span>
                   </label>
+                  {retroAttachToast && (
+                    <div className="mb-2 flex items-start justify-between gap-3 text-xs bg-indigo-50 border border-indigo-200 text-indigo-900 rounded-md px-3 py-2">
+                      <span>{retroAttachToast}</span>
+                      <button
+                        onClick={() => setRetroAttachToast(null)}
+                        className="text-indigo-700 hover:text-indigo-900 underline">
+                        Dismiss
+                      </button>
+                    </div>
+                  )}
                   <div className="flex flex-wrap gap-1.5 mb-2 min-h-[32px]">
                     {linkedMfrs.length === 0 ? (
                       <span className="text-xs text-slate-400 italic">
