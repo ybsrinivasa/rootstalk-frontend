@@ -51,6 +51,7 @@ interface Practice {
   crop_cosh_id: string
   category_id: string
   display_order: number
+  status: 'DRAFT' | 'ACTIVE'
   l0_type: string | null
   l1_type: string | null
   l2_type: string | null
@@ -144,6 +145,17 @@ export default function PackageLibraryPracticesPage() {
       const d = err.response?.data?.detail
       setDeleteError(typeof d === 'string' ? d : (d?.message || 'Delete failed'))
     } finally { setDeleting(false) }
+  }
+
+  async function togglePublish(p: Practice) {
+    const nextAction = p.status === 'ACTIVE' ? 'unpublish' : 'publish'
+    try {
+      await api.post(`/sa/package-practices/${p.id}/${nextAction}`)
+      await refreshPractices()
+    } catch (e: unknown) {
+      const err = e as { response?: { data?: { detail?: string } } }
+      alert(err.response?.data?.detail || `${nextAction} failed`)
+    }
   }
 
   // Modal endpoints — inject the category_id into the POST body via
@@ -264,6 +276,7 @@ export default function PackageLibraryPracticesPage() {
                 onAdd={(categoryId) => setFormCtx({ mode: 'create', categoryId })}
                 onEdit={(p) => setFormCtx({ mode: 'edit', practice: p })}
                 onDelete={(p) => { setDeleteRow(p); setDeleteError('') }}
+                onTogglePublish={togglePublish}
               />
             ))}
           </div>
@@ -325,7 +338,7 @@ export default function PackageLibraryPracticesPage() {
 }
 
 function CategoryBlock({
-  node, depth, practicesByCategory, onAdd, onEdit, onDelete,
+  node, depth, practicesByCategory, onAdd, onEdit, onDelete, onTogglePublish,
 }: {
   node: CategoryNode
   depth: number
@@ -333,6 +346,7 @@ function CategoryBlock({
   onAdd: (categoryId: string) => void
   onEdit: (p: Practice) => void
   onDelete: (p: Practice) => void
+  onTogglePublish: (p: Practice) => void
 }) {
   const direct = practicesByCategory[node.id] || []
   const indentPx = (depth - 1) * 16
@@ -356,10 +370,16 @@ function CategoryBlock({
           {direct
             .sort((a, b) => a.display_order - b.display_order)
             .map(p => (
-              <div key={p.id} className="px-4 py-2 flex items-center gap-3 hover:bg-slate-50">
+              <div key={p.id}
+                className={`px-4 py-2 flex items-center gap-3 hover:bg-slate-50 ${p.status === 'DRAFT' ? 'bg-amber-50/40' : ''}`}>
                 <div className="flex-1 min-w-0">
-                  <div className="text-xs font-medium text-slate-900">
-                    {p.common_name_of_input || p.general_information || '(blank)'}
+                  <div className="text-xs font-medium text-slate-900 flex items-center gap-2">
+                    {p.status === 'DRAFT' ? (
+                      <span className="text-[10px] bg-amber-200 text-amber-900 px-1.5 py-0.5 rounded font-semibold">DRAFT</span>
+                    ) : (
+                      <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold">PUBLISHED</span>
+                    )}
+                    <span>{p.common_name_of_input || p.general_information || '(blank)'}</span>
                   </div>
                   <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-2">
                     <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l0_type}</span>
@@ -379,6 +399,19 @@ function CategoryBlock({
                   )}
                 </div>
                 <div className="flex items-center gap-1">
+                  {p.status === 'DRAFT' ? (
+                    <button onClick={() => onTogglePublish(p)}
+                      className="text-[11px] text-emerald-700 hover:bg-emerald-50 border border-emerald-300 rounded px-2 py-0.5 font-medium"
+                      title="Make this practice visible to clients">
+                      ✓ Publish
+                    </button>
+                  ) : (
+                    <button onClick={() => onTogglePublish(p)}
+                      className="text-[11px] text-amber-700 hover:bg-amber-50 border border-amber-300 rounded px-2 py-0.5"
+                      title="Hide this practice from clients (keeps the row + content)">
+                      Unpublish
+                    </button>
+                  )}
                   <button onClick={() => onEdit(p)}
                     className="text-[11px] text-slate-700 hover:bg-slate-100 border border-slate-200 rounded px-2 py-0.5">
                     Edit
@@ -399,6 +432,7 @@ function CategoryBlock({
               key={c.id} node={c} depth={depth + 1}
               practicesByCategory={practicesByCategory}
               onAdd={onAdd} onEdit={onEdit} onDelete={onDelete}
+              onTogglePublish={onTogglePublish}
             />
           ))}
         </div>
