@@ -155,6 +155,7 @@ const ALL_NAV: NavItem[] = [
   // authored practices. Taxonomy page (categories) is SA-only;
   // sidebar visibility gated below via the per-item filter.
   { href: '/package-library/categories', label: 'Package Library · Categories', Icon: IconBook, roles: ['SA'], group: 'CONTENT' },
+  { href: '/package-library/practices',  label: 'Package Library · Practices',  Icon: IconBook, roles: ['SA', 'CM'], group: 'CONTENT' },
   { href: '/cha/global',           label: 'Global CHA Library', Icon: IconBeaker,     roles: ['SA', 'CM'],        group: 'CONTENT' },
   { href: '/brand-handling',       label: 'Brand Handling',     Icon: IconTag,        roles: ['SA', 'CM'],        group: 'CONTENT' },
   { href: '/volume-calculations',  label: 'Volume Formulas',    Icon: IconBeaker,     roles: ['SA', 'CM'],        group: 'CONTENT' },
