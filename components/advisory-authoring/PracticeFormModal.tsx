@@ -238,6 +238,15 @@ interface Props {
    *  always shows the existing row's L0 so old data can be cleaned
    *  up; only the create flow is gated. */
   hiddenL0Types?: string[]
+  /** 2026-12-10 PM — endpoint URL overrides. Lets the Package Library
+   *  SA Portal page mount this modal without inventing a fake pipe
+   *  (Package Library practices aren't timeline-bound). When provided,
+   *  these URLs win over the pipe-derived ones. Signature matches the
+   *  `pipe` version for drop-in use. */
+  endpointOverride?: {
+    create: () => string
+    update: (practiceId: string) => string
+  }
   onClose: () => void
   onSaved: () => void
 }
@@ -245,9 +254,17 @@ interface Props {
 export function PracticeFormModal({
   open, mode, timelineId, contextSubtitle, timelineWindow, cropCoshId,
   areaOrPlant, existingPractice, pipe, usedCommonNames, hiddenL0Types,
-  onClose, onSaved,
+  endpointOverride, onClose, onSaved,
 }: Props) {
-  const endpoints = practiceEndpoints(pipe)
+  const defaultEndpoints = practiceEndpoints(pipe)
+  const endpoints = {
+    create: endpointOverride
+      ? endpointOverride.create
+      : () => defaultEndpoints.create(timelineId),
+    update: endpointOverride
+      ? endpointOverride.update
+      : (pid: string) => defaultEndpoints.update(timelineId, pid),
+  }
 
   const [taxonomy, setTaxonomy] = useState<TaxonomyL0[]>([])
   const [practiceForm, setPracticeForm] = useState({
@@ -650,9 +667,16 @@ export function PracticeFormModal({
 
     try {
       if (mode === 'edit' && existingPractice) {
-        await api.put(endpoints.update(timelineId, existingPractice.id), body)
+        // PATCH when the caller supplied endpointOverride (Package
+        // Library uses partial-update semantics); PUT for pipe-derived
+        // routes (CCA/PG atomic-replace).
+        if (endpointOverride) {
+          await api.patch(endpoints.update(existingPractice.id), body)
+        } else {
+          await api.put(endpoints.update(existingPractice.id), body)
+        }
       } else {
-        await api.post(endpoints.create(timelineId), body)
+        await api.post(endpoints.create(), body)
       }
       onSaved()
       onClose()

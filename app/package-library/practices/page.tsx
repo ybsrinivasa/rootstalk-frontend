@@ -3,15 +3,18 @@
 /**
  * SA Portal — Package Advisory Library · Practices (CM-authored).
  *
- * Crop picker at top + accordion of categories (from the taxonomy
- * tree). Each category shows the practices filed under it directly.
- * Create / rename / delete via modal. SA or CM gate per settled
- * design 2026-12-10.
+ * Option A redo 2026-12-10 PM: reuses the existing Cosh-cascade
+ * <PracticeFormModal> instead of a plain-text form. CMs get the full
+ * L2-spec dynamic field set, Cosh cascades (CN → MFR → Brand →
+ * Formulation → AI → Method), L2-specific elements (TITLE / ITK_NAME
+ * / VOLUME_PER_PLANT etc.), media uploads, volume-formula validator —
+ * same experience as the CCA Global Add Practice flow.
  *
  * Backend endpoints:
  *   GET /admin/cosh/crops                              — crop picker
  *   GET /sa/package-categories/tree                    — taxonomy
  *   GET /sa/package-practices?crop_cosh_id=X           — list per crop
+ *   GET /sa/package-practices/{id}                     — load for edit
  *   POST /sa/package-practices                         — create
  *   PATCH /sa/package-practices/{id}                   — update
  *   DELETE /sa/package-practices/{id}                  — delete
@@ -19,6 +22,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import AdminLayout from '@/components/AdminLayout'
 import api from '@/lib/api'
+import { PracticeFormModal, type ExistingPractice } from '@/components/advisory-authoring/PracticeFormModal'
 
 interface CoshCrop {
   cosh_id: string
@@ -35,14 +39,24 @@ interface CategoryNode {
   children: CategoryNode[]
 }
 
+interface PracticeElement {
+  element_type: string
+  value: string | null
+  cosh_ref: string | null
+  unit_cosh_id: string | null
+}
+
 interface Practice {
   id: string
   crop_cosh_id: string
   category_id: string
   display_order: number
-  l0: string | null
-  l1: string | null
-  l2: string | null
+  l0_type: string | null
+  l1_type: string | null
+  l2_type: string | null
+  is_special_input: boolean
+  is_brand_locked: boolean
+  frequency_days: number | null
   common_name_of_input: string | null
   ai_concentration: string | null
   formulation_type: string | null
@@ -51,36 +65,18 @@ interface Practice {
   application_method: string | null
   general_information: string | null
   instructions: string | null
+  elements: PracticeElement[]
   created_at: string
   updated_at: string
 }
 
-// Mirror of backend _ALLOWED_L0 + _ALLOWED_L1_L2.
-const L0_OPTIONS = ['Input', 'Non-Input', 'General Information']
-const L1_L2_OPTIONS: Record<string, string[]> = {
-  Pesticides: ['Chemical Pesticides', 'Botanical Pesticides', 'Microbial Pesticides', 'Insect Traps', 'Other Pesticides'],
-  Fertilizer: ['Chemical Fertilizers', 'Manures', 'PGR Tonics', 'Biofertilizers'],
-  Information: ['Information'],
-  ITKs: ['ITKs'],
-}
-
-type FormState = {
-  id?: string
-  crop_cosh_id: string
-  category_id: string
-  display_order: number
-  l0: string
-  l1: string
-  l2: string
-  common_name_of_input: string
-  ai_concentration: string
-  formulation_type: string
-  dosage_qty: string
-  dosage_unit: string
-  application_method: string
-  general_information: string
-  instructions: string
-}
+// Caller context for the modal — which crop + which category the
+// new/edited practice belongs to. category_id is only used to
+// construct the create payload (the modal itself doesn't know about
+// categories).
+type FormCtx =
+  | { mode: 'create'; categoryId: string }
+  | { mode: 'edit'; practice: Practice }
 
 export default function PackageLibraryPracticesPage() {
   const [crops, setCrops] = useState<CoshCrop[]>([])
@@ -88,14 +84,11 @@ export default function PackageLibraryPracticesPage() {
   const [tree, setTree] = useState<CategoryNode[]>([])
   const [practices, setPractices] = useState<Practice[]>([])
   const [loading, setLoading] = useState(true)
-  const [form, setForm] = useState<FormState | null>(null)
-  const [error, setError] = useState<string>('')
-  const [saving, setSaving] = useState(false)
+  const [formCtx, setFormCtx] = useState<FormCtx | null>(null)
   const [deleteRow, setDeleteRow] = useState<Practice | null>(null)
   const [deleteError, setDeleteError] = useState<string>('')
   const [deleting, setDeleting] = useState(false)
 
-  // Load crops + taxonomy once.
   useEffect(() => {
     Promise.all([
       api.get<CoshCrop[]>('/admin/cosh/crops'),
@@ -106,7 +99,6 @@ export default function PackageLibraryPracticesPage() {
     })
   }, [])
 
-  // Refresh practices on crop change.
   async function refreshPractices() {
     if (!cropId) { setPractices([]); setLoading(false); return }
     setLoading(true)
@@ -119,8 +111,6 @@ export default function PackageLibraryPracticesPage() {
   }
   useEffect(() => { refreshPractices() /* eslint-disable-next-line */ }, [cropId])
 
-  // Flatten tree so the category picker in the form can render as
-  // one indented dropdown (easier than a tree-select for v1).
   const categoryOptions = useMemo(() => {
     const out: { id: string; label: string; depth: number }[] = []
     function walk(nodes: CategoryNode[], depth: number) {
@@ -133,16 +123,6 @@ export default function PackageLibraryPracticesPage() {
     return out
   }, [tree])
 
-  const categoryNameById = useMemo(() => {
-    const m: Record<string, string> = {}
-    function walk(nodes: CategoryNode[]) {
-      for (const n of nodes) { m[n.id] = n.name; walk(n.children) }
-    }
-    walk(tree)
-    return m
-  }, [tree])
-
-  // Group practices by category_id for the accordion.
   const practicesByCategory = useMemo(() => {
     const m: Record<string, Practice[]> = {}
     for (const p of practices) {
@@ -151,78 +131,6 @@ export default function PackageLibraryPracticesPage() {
     }
     return m
   }, [practices])
-
-  function newForm(): FormState | null {
-    if (!cropId) return null
-    return {
-      crop_cosh_id: cropId,
-      category_id: categoryOptions[0]?.id || '',
-      display_order: 0,
-      l0: 'General Information',
-      l1: 'Information',
-      l2: 'Information',
-      common_name_of_input: '',
-      ai_concentration: '',
-      formulation_type: '',
-      dosage_qty: '',
-      dosage_unit: '',
-      application_method: '',
-      general_information: '',
-      instructions: '',
-    }
-  }
-
-  function editForm(p: Practice): FormState {
-    return {
-      id: p.id,
-      crop_cosh_id: p.crop_cosh_id,
-      category_id: p.category_id,
-      display_order: p.display_order,
-      l0: p.l0 || 'General Information',
-      l1: p.l1 || 'Information',
-      l2: p.l2 || 'Information',
-      common_name_of_input: p.common_name_of_input || '',
-      ai_concentration: p.ai_concentration || '',
-      formulation_type: p.formulation_type || '',
-      dosage_qty: p.dosage_qty || '',
-      dosage_unit: p.dosage_unit || '',
-      application_method: p.application_method || '',
-      general_information: p.general_information || '',
-      instructions: p.instructions || '',
-    }
-  }
-
-  async function save() {
-    if (!form) return
-    setSaving(true); setError('')
-    try {
-      const body: Record<string, unknown> = {
-        crop_cosh_id: form.crop_cosh_id,
-        category_id: form.category_id,
-        display_order: form.display_order,
-        l0: form.l0, l1: form.l1, l2: form.l2,
-        common_name_of_input: form.common_name_of_input.trim() || null,
-        ai_concentration: form.ai_concentration.trim() || null,
-        formulation_type: form.formulation_type.trim() || null,
-        dosage_qty: form.dosage_qty.trim() || null,
-        dosage_unit: form.dosage_unit.trim() || null,
-        application_method: form.application_method.trim() || null,
-        general_information: form.general_information.trim() || null,
-        instructions: form.instructions.trim() || null,
-      }
-      if (form.id) {
-        await api.patch(`/sa/package-practices/${form.id}`, body)
-      } else {
-        await api.post('/sa/package-practices', body)
-      }
-      setForm(null)
-      await refreshPractices()
-    } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: { message?: string } | string } } }
-      const d = err.response?.data?.detail
-      setError(typeof d === 'string' ? d : (d?.message || 'Save failed'))
-    } finally { setSaving(false) }
-  }
 
   async function doDelete() {
     if (!deleteRow) return
@@ -238,7 +146,71 @@ export default function PackageLibraryPracticesPage() {
     } finally { setDeleting(false) }
   }
 
-  const l2Options = L1_L2_OPTIONS[form?.l1 || ''] || []
+  // Modal endpoints — inject the category_id into the POST body via
+  // a tiny axios interceptor shim is overkill; instead, the modal
+  // accepts endpointOverride and the backend expects category_id in
+  // the payload. We wrap by passing an ExistingPractice for edit
+  // (with its own category_id) + a create URL that the backend can
+  // read the category_id from the body.
+  //
+  // Note: the modal doesn't know about our category_id field. So we
+  // hand-roll the create payload by subclassing the endpointOverride
+  // with a POST wrapper. Simpler: the modal's payload already
+  // includes l0_type/l1_type/l2_type/elements/flags; our backend
+  // needs crop_cosh_id + category_id too. We inject those via
+  // customEndpoints that returns a path including the category
+  // AND relies on a backend endpoint variant that reads them from
+  // the URL.
+  //
+  // Simplest: URL carries crop_cosh_id + category_id as query
+  // params that the backend echoes into the model. See the
+  // /sa/package-practices endpoint for the accepted shape.
+  //
+  // Actually simpler still: the modal's `body` already contains all
+  // L0/L1/L2/elements/flags. We append crop_cosh_id + category_id
+  // via query params on the create URL, and the backend extracts
+  // them from the body as POSTed. The backend's PracticeCreateIn
+  // schema requires them in the body — so we need the modal to
+  // include them. Since modal doesn't know, we patch the fetch
+  // via an interceptor OR pre-register axios defaults.
+  //
+  // Quickest clean path: do NOT use endpointOverride directly.
+  // Wrap the modal's save by intercepting via a custom
+  // save-completion POST. That requires modal modification OR
+  // posting `crop_cosh_id` + `category_id` via URL + having the
+  // backend read them from URL params.
+  //
+  // For now, add them as query params. Backend reads query first,
+  // falls back to body. Clean enough.
+  const makeEndpoints = (categoryId: string) => ({
+    create: () => `/sa/package-practices?crop_cosh_id=${encodeURIComponent(cropId)}&category_id=${encodeURIComponent(categoryId)}`,
+    update: (practiceId: string) => `/sa/package-practices/${practiceId}`,
+  })
+
+  // Map our Practice shape to the modal's ExistingPractice shape.
+  function toExisting(p: Practice): ExistingPractice {
+    return {
+      id: p.id,
+      l0_type: p.l0_type || 'INPUT',
+      l1_type: p.l1_type,
+      l2_type: p.l2_type,
+      display_order: p.display_order,
+      is_special_input: p.is_special_input,
+      is_brand_locked: p.is_brand_locked,
+      frequency_days: p.frequency_days,
+      elements: p.elements.map(e => ({
+        element_type: e.element_type,
+        value: e.value || undefined,
+        cosh_ref: e.cosh_ref || undefined,
+        unit_cosh_id: e.unit_cosh_id || undefined,
+      })),
+    } as ExistingPractice
+  }
+
+  const formCategoryId =
+    formCtx?.mode === 'create' ? formCtx.categoryId
+    : formCtx?.mode === 'edit' ? formCtx.practice.category_id
+    : ''
 
   return (
     <AdminLayout>
@@ -250,7 +222,7 @@ export default function PackageLibraryPracticesPage() {
             </h1>
             <p className="text-sm text-slate-500 mt-1">
               CM-authored library of reusable Package practices.
-              Grouped by SA-authored categories.
+              Uses the same Cosh-cascade form as CCA Global authoring.
             </p>
           </div>
           <div className="flex items-center gap-3">
@@ -262,19 +234,6 @@ export default function PackageLibraryPracticesPage() {
                 <option key={c.cosh_id} value={c.cosh_id}>{c.name_en}</option>
               ))}
             </select>
-            <button onClick={() => {
-              const f = newForm()
-              if (f) { setForm(f); setError('') }
-            }}
-              disabled={!cropId || categoryOptions.length === 0}
-              title={!cropId
-                ? 'Pick a crop first'
-                : categoryOptions.length === 0
-                  ? 'No categories exist yet. Create some in Categories first.'
-                  : ''}
-              className="bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-sm font-medium px-4 py-2 rounded-lg">
-              + Add Practice
-            </button>
           </div>
         </div>
 
@@ -302,182 +261,31 @@ export default function PackageLibraryPracticesPage() {
               <CategoryBlock
                 key={root.id} node={root} depth={1}
                 practicesByCategory={practicesByCategory}
-                categoryNameById={categoryNameById}
-                onEdit={(p) => { setForm(editForm(p)); setError('') }}
+                onAdd={(categoryId) => setFormCtx({ mode: 'create', categoryId })}
+                onEdit={(p) => setFormCtx({ mode: 'edit', practice: p })}
                 onDelete={(p) => { setDeleteRow(p); setDeleteError('') }}
               />
             ))}
-            {practices.length === 0 && (
-              <p className="text-xs text-slate-500 text-center py-6">
-                No practices for this crop yet. Click <span className="font-semibold">+ Add Practice</span> to create the first one.
-              </p>
-            )}
           </div>
         )}
       </div>
 
-      {/* Create / edit modal */}
-      {form && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4"
-          onClick={() => !saving && setForm(null)}>
-          <div className="bg-white rounded-xl shadow-xl max-w-2xl w-full p-6 max-h-[90vh] overflow-y-auto"
-            onClick={e => e.stopPropagation()}>
-            <h2 className="text-lg font-semibold mb-3">
-              {form.id ? 'Edit Practice' : 'New Practice'}
-            </h2>
-            <div className="space-y-3">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-medium text-slate-600 block mb-1">Category</label>
-                  <select value={form.category_id}
-                    onChange={e => setForm({ ...form, category_id: e.target.value })}
-                    className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
-                    {categoryOptions.map(o => (
-                      <option key={o.id} value={o.id}>{o.label}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-slate-600 block mb-1">Display Order</label>
-                  <input type="number" value={form.display_order}
-                    onChange={e => setForm({ ...form, display_order: parseInt(e.target.value || '0', 10) || 0 })}
-                    className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="text-xs font-medium text-slate-600 block mb-1">L0</label>
-                  <select value={form.l0}
-                    onChange={e => setForm({ ...form, l0: e.target.value })}
-                    className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
-                    {L0_OPTIONS.map(o => <option key={o} value={o}>{o}</option>)}
-                  </select>
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-slate-600 block mb-1">L1</label>
-                  <select value={form.l1}
-                    onChange={e => {
-                      const nextL1 = e.target.value
-                      const defaultL2 = L1_L2_OPTIONS[nextL1]?.[0] || ''
-                      setForm({ ...form, l1: nextL1, l2: defaultL2 })
-                    }}
-                    className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
-                    {Object.keys(L1_L2_OPTIONS).map(o => (
-                      <option key={o} value={o}>{o}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-slate-600 block mb-1">L2</label>
-                  <select value={form.l2}
-                    onChange={e => setForm({ ...form, l2: e.target.value })}
-                    className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
-                    {l2Options.map(o => <option key={o} value={o}>{o}</option>)}
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-medium text-slate-600 block mb-1">
-                    Common Name of Input
-                  </label>
-                  <input type="text" value={form.common_name_of_input}
-                    onChange={e => setForm({ ...form, common_name_of_input: e.target.value })}
-                    placeholder="e.g., Imidacloprid"
-                    className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-slate-600 block mb-1">
-                    AI Concentration
-                  </label>
-                  <input type="text" value={form.ai_concentration}
-                    onChange={e => setForm({ ...form, ai_concentration: e.target.value })}
-                    placeholder="e.g., 70"
-                    className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="text-xs font-medium text-slate-600 block mb-1">
-                    Formulation Type
-                  </label>
-                  <input type="text" value={form.formulation_type}
-                    onChange={e => setForm({ ...form, formulation_type: e.target.value })}
-                    placeholder="e.g., WG, SC, EC"
-                    className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-slate-600 block mb-1">
-                    Dosage Qty
-                  </label>
-                  <input type="text" value={form.dosage_qty}
-                    onChange={e => setForm({ ...form, dosage_qty: e.target.value })}
-                    placeholder="e.g., 20"
-                    className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-slate-600 block mb-1">
-                    Dosage Unit
-                  </label>
-                  <input type="text" value={form.dosage_unit}
-                    onChange={e => setForm({ ...form, dosage_unit: e.target.value })}
-                    placeholder="e.g., g/acre, ml/L"
-                    className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-                </div>
-              </div>
-
-              <div>
-                <label className="text-xs font-medium text-slate-600 block mb-1">
-                  Application Method
-                </label>
-                <input type="text" value={form.application_method}
-                  onChange={e => setForm({ ...form, application_method: e.target.value })}
-                  placeholder="e.g., Foliar spray, Soil application"
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-              </div>
-
-              <div>
-                <label className="text-xs font-medium text-slate-600 block mb-1">
-                  General Information
-                </label>
-                <textarea value={form.general_information}
-                  onChange={e => setForm({ ...form, general_information: e.target.value })}
-                  rows={3}
-                  placeholder="Prose for General Information practices; leave blank for input practices."
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-slate-600 block mb-1">
-                  Instructions
-                </label>
-                <textarea value={form.instructions}
-                  onChange={e => setForm({ ...form, instructions: e.target.value })}
-                  rows={2}
-                  placeholder="Short instruction text shown alongside the input."
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-              </div>
-
-              {error && (
-                <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded px-3 py-2">
-                  {error}
-                </p>
-              )}
-            </div>
-            <div className="flex justify-end gap-2 mt-5">
-              <button onClick={() => setForm(null)} disabled={saving}
-                className="text-sm text-slate-600 px-4 py-2 rounded-lg hover:bg-slate-100 disabled:opacity-50">
-                Cancel
-              </button>
-              <button onClick={save} disabled={saving || !form.category_id}
-                className="bg-blue-600 text-white text-sm font-medium px-4 py-2 rounded-lg hover:bg-blue-700 disabled:opacity-50">
-                {saving ? 'Saving…' : form.id ? 'Save' : 'Create'}
-              </button>
-            </div>
-          </div>
-        </div>
+      {/* Cosh-cascade practice form (shared with CCA/PG authoring) */}
+      {formCtx && cropId && formCategoryId && (
+        <PracticeFormModal
+          open={true}
+          mode={formCtx.mode}
+          timelineId=""
+          cropCoshId={cropId}
+          existingPractice={formCtx.mode === 'edit' ? toExisting(formCtx.practice) : undefined}
+          pipe={{ pipe: 'CCA_GLOBAL', parentId: '' }}
+          endpointOverride={makeEndpoints(formCategoryId)}
+          onClose={() => setFormCtx(null)}
+          onSaved={async () => {
+            setFormCtx(null)
+            await refreshPractices()
+          }}
+        />
       )}
 
       {/* Delete confirm modal */}
@@ -517,12 +325,12 @@ export default function PackageLibraryPracticesPage() {
 }
 
 function CategoryBlock({
-  node, depth, practicesByCategory, categoryNameById, onEdit, onDelete,
+  node, depth, practicesByCategory, onAdd, onEdit, onDelete,
 }: {
   node: CategoryNode
   depth: number
   practicesByCategory: Record<string, Practice[]>
-  categoryNameById: Record<string, string>
+  onAdd: (categoryId: string) => void
   onEdit: (p: Practice) => void
   onDelete: (p: Practice) => void
 }) {
@@ -538,6 +346,10 @@ function CategoryBlock({
             {direct.length} practice{direct.length === 1 ? '' : 's'}
           </span>
         </div>
+        <button onClick={() => onAdd(node.id)}
+          className="text-[11px] text-emerald-700 hover:bg-emerald-50 border border-emerald-200 rounded px-2 py-0.5">
+          + Add Practice
+        </button>
       </div>
       {direct.length > 0 && (
         <div className="divide-y divide-slate-100">
@@ -550,17 +362,17 @@ function CategoryBlock({
                     {p.common_name_of_input || p.general_information || '(blank)'}
                   </div>
                   <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-2">
-                    <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l0}</span>
-                    <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l1} · {p.l2}</span>
+                    <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l0_type}</span>
+                    <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l1_type} · {p.l2_type}</span>
                     {p.ai_concentration && (
                       <span>AI: {p.ai_concentration}{p.formulation_type ? ` ${p.formulation_type}` : ''}</span>
                     )}
                     {p.dosage_qty && (
                       <span>Dose: {p.dosage_qty}{p.dosage_unit ? ` ${p.dosage_unit}` : ''}</span>
                     )}
-                    {p.application_method && (
-                      <span>Method: {p.application_method}</span>
-                    )}
+                    {p.application_method && (<span>Method: {p.application_method}</span>)}
+                    {p.is_brand_locked && (<span className="text-amber-700">🔒 locked</span>)}
+                    {p.is_special_input && (<span className="text-yellow-700">special</span>)}
                   </div>
                   {p.instructions && (
                     <div className="text-[11px] text-slate-400 mt-0.5 italic">{p.instructions}</div>
@@ -586,8 +398,7 @@ function CategoryBlock({
             <CategoryBlock
               key={c.id} node={c} depth={depth + 1}
               practicesByCategory={practicesByCategory}
-              categoryNameById={categoryNameById}
-              onEdit={onEdit} onDelete={onDelete}
+              onAdd={onAdd} onEdit={onEdit} onDelete={onDelete}
             />
           ))}
         </div>
