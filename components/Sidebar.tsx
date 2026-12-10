@@ -150,7 +150,14 @@ const ALL_NAV: NavItem[] = [
   // its packages, then into timelines and practices via the package
   // detail page. Flat per-resource sidebar entries removed Batch 25
   // (2026-05-14, per user) to prevent skipping levels.
-  { href: '/advisory/global/crops',     label: 'CCA · Crops',      Icon: IconBook, roles: ['SA', 'CM'], group: 'CONTENT' },
+  // CCA · Crops sidebar entry retired 2026-12-10 — Package Library
+  // (below) replaces it as the authoring surface. The route + page +
+  // backend endpoints remain accessible for now so any hand-bookmarked
+  // URL still works; discovery through the sidebar is the only thing
+  // removed. Data (1 DRAFT global on prod) retained intact.
+  //
+  //   OLD: { href: '/advisory/global/crops', label: 'CCA · Crops', ... }
+  //
   // Package Library (2026-12-10) — SA-authored taxonomy + CM-
   // authored practices. Taxonomy page (categories) is SA-only;
   // sidebar visibility gated below via the per-item filter.
