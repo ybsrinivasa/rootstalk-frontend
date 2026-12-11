@@ -66,6 +66,8 @@ interface Practice {
   application_method: string | null
   general_information: string | null
   instructions: string | null
+  // 2026-12-11 — SA/CM → CA SE guidance; library-only.
+  curator_note: string | null
   elements: PracticeElement[]
   created_at: string
   updated_at: string
@@ -156,6 +158,17 @@ export default function PackageLibraryPracticesPage() {
       const err = e as { response?: { data?: { detail?: string } } }
       alert(err.response?.data?.detail || `${nextAction} failed`)
     }
+  }
+
+  async function saveCuratorNote(practiceId: string, next: string) {
+    const payload = next.trim() === '' ? null : next
+    await api.patch(`/sa/package-practices/${practiceId}`, {
+      curator_note: payload,
+    })
+    // Patch in-place so the row stays put without a full refresh.
+    setPractices(prev => prev.map(row =>
+      row.id === practiceId ? { ...row, curator_note: payload } : row
+    ))
   }
 
   // Modal endpoints — inject the category_id into the POST body via
@@ -273,6 +286,7 @@ export default function PackageLibraryPracticesPage() {
               <CategoryBlock
                 key={root.id} node={root} depth={1}
                 practicesByCategory={practicesByCategory}
+                onNoteSave={saveCuratorNote}
                 onAdd={(categoryId) => setFormCtx({ mode: 'create', categoryId })}
                 onEdit={(p) => setFormCtx({ mode: 'edit', practice: p })}
                 onDelete={(p) => { setDeleteRow(p); setDeleteError('') }}
@@ -338,7 +352,7 @@ export default function PackageLibraryPracticesPage() {
 }
 
 function CategoryBlock({
-  node, depth, practicesByCategory, onAdd, onEdit, onDelete, onTogglePublish,
+  node, depth, practicesByCategory, onAdd, onEdit, onDelete, onTogglePublish, onNoteSave,
 }: {
   node: CategoryNode
   depth: number
@@ -347,6 +361,7 @@ function CategoryBlock({
   onEdit: (p: Practice) => void
   onDelete: (p: Practice) => void
   onTogglePublish: (p: Practice) => void
+  onNoteSave: (practiceId: string, next: string) => Promise<void>
 }) {
   const direct = practicesByCategory[node.id] || []
   const indentPx = (depth - 1) * 16
@@ -371,7 +386,8 @@ function CategoryBlock({
             .sort((a, b) => a.display_order - b.display_order)
             .map(p => (
               <div key={p.id}
-                className={`px-4 py-2 flex items-center gap-3 hover:bg-slate-50 ${p.status === 'DRAFT' ? 'bg-amber-50/40' : ''}`}>
+                className={`px-4 py-2 hover:bg-slate-50 ${p.status === 'DRAFT' ? 'bg-amber-50/40' : ''}`}>
+                <div className="flex items-center gap-3">
                 <div className="flex-1 min-w-0">
                   <div className="text-xs font-medium text-slate-900 flex items-center gap-2">
                     {p.status === 'DRAFT' ? (
@@ -421,6 +437,12 @@ function CategoryBlock({
                     Delete
                   </button>
                 </div>
+                </div>
+                <CuratorNoteEditor
+                  key={`note-${p.id}`}
+                  initial={p.curator_note}
+                  onSave={(next) => onNoteSave(p.id, next)}
+                />
               </div>
             ))}
         </div>
@@ -433,10 +455,110 @@ function CategoryBlock({
               practicesByCategory={practicesByCategory}
               onAdd={onAdd} onEdit={onEdit} onDelete={onDelete}
               onTogglePublish={onTogglePublish}
+              onNoteSave={onNoteSave}
             />
           ))}
         </div>
       )}
+    </div>
+  )
+}
+
+// 2026-12-11 — SA/CM → CA SE curator note. Collapsed by default to
+// keep the row dense; expands to a textarea with a 500-char hint on
+// click. Save fires PATCH; Cancel discards local edits. Not inside
+// PracticeFormModal by user direction — this is authoring-time
+// guidance that's independent of the practice's data shape.
+const CURATOR_NOTE_LIMIT = 500
+
+function CuratorNoteEditor({
+  initial, onSave,
+}: {
+  initial: string | null
+  onSave: (next: string) => Promise<void>
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const [draft, setDraft] = useState(initial || '')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  async function handleSave() {
+    setSaving(true); setError(null)
+    try {
+      await onSave(draft)
+      setExpanded(false)
+    } catch (e: unknown) {
+      const err = e as { response?: { data?: { detail?: string } } }
+      setError(err.response?.data?.detail || 'Save failed')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  function handleCancel() {
+    setDraft(initial || '')
+    setError(null)
+    setExpanded(false)
+  }
+
+  const hasNote = !!(initial && initial.trim())
+  const chars = draft.length
+  const overLimit = chars > CURATOR_NOTE_LIMIT
+
+  if (!expanded) {
+    return (
+      <div className="mt-1">
+        {hasNote ? (
+          <button
+            onClick={() => setExpanded(true)}
+            className="text-[11px] text-left text-indigo-700 hover:text-indigo-900 bg-indigo-50 border border-indigo-100 rounded px-2 py-1 w-full">
+            <span className="font-semibold mr-1">SE note:</span>
+            <span className="text-slate-700">{initial}</span>
+          </button>
+        ) : (
+          <button
+            onClick={() => setExpanded(true)}
+            className="text-[11px] text-slate-500 hover:text-indigo-700 underline">
+            + Add SE note
+          </button>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div className="mt-2 bg-indigo-50/50 border border-indigo-200 rounded p-2 space-y-1.5">
+      <div className="text-[11px] font-semibold text-indigo-900">
+        SE note <span className="text-[10px] text-slate-500 font-normal">(for the client SE, not shown to farmers)</span>
+      </div>
+      <textarea
+        value={draft}
+        onChange={e => setDraft(e.target.value)}
+        rows={3}
+        placeholder="e.g. Goes well for Shiraz / wine-making grapes"
+        className="w-full text-xs border border-slate-300 rounded px-2 py-1 resize-y bg-white focus:outline-none focus:ring-1 focus:ring-indigo-400"
+      />
+      <div className="flex items-center justify-between gap-2">
+        <span className={`text-[10px] ${overLimit ? 'text-red-600 font-semibold' : 'text-slate-500'}`}>
+          {chars} / {CURATOR_NOTE_LIMIT}
+          {overLimit && ' — over the recommended limit'}
+        </span>
+        {error && <span className="text-[11px] text-red-600">{error}</span>}
+        <div className="flex gap-1 ml-auto">
+          <button
+            onClick={handleCancel}
+            disabled={saving}
+            className="text-[11px] text-slate-700 hover:bg-slate-100 border border-slate-200 rounded px-2 py-0.5 disabled:opacity-50">
+            Cancel
+          </button>
+          <button
+            onClick={handleSave}
+            disabled={saving}
+            className="text-[11px] text-white bg-indigo-600 hover:bg-indigo-700 border border-indigo-700 rounded px-2 py-0.5 disabled:opacity-50">
+            {saving ? 'Saving…' : 'Save'}
+          </button>
+        </div>
+      </div>
     </div>
   )
 }
