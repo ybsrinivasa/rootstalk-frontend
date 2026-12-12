@@ -91,6 +91,7 @@ export default function PackageLibraryPracticesPage() {
   const [deleteRow, setDeleteRow] = useState<Practice | null>(null)
   const [deleteError, setDeleteError] = useState<string>('')
   const [deleting, setDeleting] = useState(false)
+  const [labelClaimChips, setLabelClaimChips] = useState<Record<string, 'CROP' | 'CROP_GROUP'>>({})
 
   useEffect(() => {
     Promise.all([
@@ -103,7 +104,7 @@ export default function PackageLibraryPracticesPage() {
   }, [])
 
   async function refreshPractices() {
-    if (!cropId) { setPractices([]); setLoading(false); return }
+    if (!cropId) { setPractices([]); setLabelClaimChips({}); setLoading(false); return }
     setLoading(true)
     try {
       const { data } = await api.get<Practice[]>(
@@ -111,6 +112,14 @@ export default function PackageLibraryPracticesPage() {
       )
       setPractices(data)
     } finally { setLoading(false) }
+    // Fire-and-forget: chip refresh runs alongside the list. No pest
+    // context in the Package Library so only CROP / CROP_GROUP tiers
+    // fire (PEST tier needs SpRec-side pest_cosh_id).
+    api.get<{ chips: Record<string, 'CROP' | 'CROP_GROUP'> }>(
+      '/sa/package-practices-label-claim-chips',
+      { params: { crop_cosh_id: cropId } },
+    ).then(r => setLabelClaimChips(r.data.chips || {}))
+      .catch(() => setLabelClaimChips({}))
   }
   useEffect(() => { refreshPractices() /* eslint-disable-next-line */ }, [cropId])
 
@@ -286,6 +295,7 @@ export default function PackageLibraryPracticesPage() {
               <CategoryBlock
                 key={root.id} node={root} depth={1}
                 practicesByCategory={practicesByCategory}
+                labelClaimChips={labelClaimChips}
                 onNoteSave={saveCuratorNote}
                 onAdd={(categoryId) => setFormCtx({ mode: 'create', categoryId })}
                 onEdit={(p) => setFormCtx({ mode: 'edit', practice: p })}
@@ -352,11 +362,12 @@ export default function PackageLibraryPracticesPage() {
 }
 
 function CategoryBlock({
-  node, depth, practicesByCategory, onAdd, onEdit, onDelete, onTogglePublish, onNoteSave,
+  node, depth, practicesByCategory, labelClaimChips, onAdd, onEdit, onDelete, onTogglePublish, onNoteSave,
 }: {
   node: CategoryNode
   depth: number
   practicesByCategory: Record<string, Practice[]>
+  labelClaimChips: Record<string, 'CROP' | 'CROP_GROUP'>
   onAdd: (categoryId: string) => void
   onEdit: (p: Practice) => void
   onDelete: (p: Practice) => void
@@ -400,6 +411,18 @@ function CategoryBlock({
                   <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-2">
                     <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l0_type}</span>
                     <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l1_type} · {p.l2_type}</span>
+                    {labelClaimChips[p.id] === 'CROP' && (
+                      <span className="bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded font-semibold"
+                        title="CIBRC-approved for this crop (any pest).">
+                        Crop Label Claim
+                      </span>
+                    )}
+                    {labelClaimChips[p.id] === 'CROP_GROUP' && (
+                      <span className="bg-sky-100 text-sky-800 px-1.5 py-0.5 rounded font-semibold"
+                        title="CIBRC-approved for a related crop in the same family.">
+                        CropGroup Label Claim
+                      </span>
+                    )}
                     {p.ai_concentration && (
                       <span>AI: {p.ai_concentration}{p.formulation_type ? ` ${p.formulation_type}` : ''}</span>
                     )}
@@ -453,6 +476,7 @@ function CategoryBlock({
             <CategoryBlock
               key={c.id} node={c} depth={depth + 1}
               practicesByCategory={practicesByCategory}
+              labelClaimChips={labelClaimChips}
               onAdd={onAdd} onEdit={onEdit} onDelete={onDelete}
               onTogglePublish={onTogglePublish}
               onNoteSave={onNoteSave}
