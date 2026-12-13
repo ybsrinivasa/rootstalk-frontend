@@ -80,11 +80,13 @@ interface UploadedDoc {
 // field was originally `historyCrop: string` — we reuse that for
 // both crop and sentinel.
 const LC_INSECTICIDE_KEY = '__label_claim_insecticide__'
+const LC_FUNGICIDE_KEY = '__label_claim_fungicide__'
 
 export default function UploadDocsPage() {
   const [crops, setCrops] = useState<CoshCrop[]>([])
   const [docs, setDocs] = useState<UploadedDoc[]>([])
   const [liDocs, setLiDocs] = useState<UploadedDoc[]>([])
+  const [fiDocs, setFiDocs] = useState<UploadedDoc[]>([])
   const [loading, setLoading] = useState(true)
 
   // Upload form (Crop Health Advisory)
@@ -100,6 +102,12 @@ export default function UploadDocsPage() {
   const [liUploadError, setLiUploadError] = useState('')
   const [liLastUploadId, setLiLastUploadId] = useState<string | null>(null)
 
+  // Upload form (Label Claim · Fungicides) — no crop picker
+  const [fiFile, setFiFile] = useState<File | null>(null)
+  const [fiUploading, setFiUploading] = useState(false)
+  const [fiUploadError, setFiUploadError] = useState('')
+  const [fiLastUploadId, setFiLastUploadId] = useState<string | null>(null)
+
   // Expanded report row + history drawer
   const [expanded, setExpanded] = useState<string | null>(null)
   const [historyCrop, setHistoryCrop] = useState<string | null>(null)
@@ -110,14 +118,16 @@ export default function UploadDocsPage() {
 
   async function load() {
     try {
-      const [c, d, l] = await Promise.all([
+      const [c, d, l, f] = await Promise.all([
         api.get<CoshCrop[]>('/admin/cosh/crops'),
         api.get<UploadedDoc[]>('/admin/upload-docs/crop-health'),
         api.get<UploadedDoc[]>('/admin/upload-docs/label-claim-insecticide'),
+        api.get<UploadedDoc[]>('/admin/upload-docs/label-claim-fungicide'),
       ])
       setCrops(c.data)
       setDocs(d.data)
       setLiDocs(l.data)
+      setFiDocs(f.data)
     } finally { setLoading(false) }
   }
 
@@ -207,6 +217,42 @@ export default function UploadDocsPage() {
     } finally { setLiUploading(false) }
   }
 
+  async function openLabelClaimFungicideHistory() {
+    setHistoryCrop(LC_FUNGICIDE_KEY); setHistory([])
+    const { data } = await api.get<UploadedDoc[]>(
+      '/admin/upload-docs/label-claim-fungicide/history',
+    )
+    setHistory(data)
+  }
+
+  async function doUploadLabelClaimFungicide() {
+    if (!fiFile) {
+      setFiUploadError('Pick an .xlsx file.')
+      return
+    }
+    setFiUploading(true); setFiUploadError('')
+    try {
+      const fd = new FormData()
+      fd.append('file', fiFile)
+      const { data } = await api.post<UploadedDoc>(
+        '/admin/upload-docs/label-claim-fungicide', fd,
+        { headers: { 'Content-Type': 'multipart/form-data' } },
+      )
+      setFiLastUploadId(data.id)
+      setExpanded(data.id)
+      setFiFile(null)
+      const input = document.getElementById('upload-fi-xlsx') as HTMLInputElement | null
+      if (input) input.value = ''
+      await load()
+    } catch (err: unknown) {
+      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+      if (typeof detail === 'string') setFiUploadError(detail)
+      else if (detail && typeof detail === 'object' && 'message' in detail) {
+        setFiUploadError(String((detail as { message: unknown }).message))
+      } else setFiUploadError('Upload failed. Check the console.')
+    } finally { setFiUploading(false) }
+  }
+
   async function downloadUrl(docId: string, which: 'original' | 'normalised') {
     const { data } = await api.get<{ url: string; filename: string }>(
       `/admin/upload-docs/${docId}/${which}`,
@@ -226,6 +272,8 @@ export default function UploadDocsPage() {
       // updates in place — dispatch based on doc_type.
       if (historyCrop === LC_INSECTICIDE_KEY && doc.doc_type === 'LABEL_CLAIM_INSECTICIDE') {
         await openLabelClaimInsecticideHistory()
+      } else if (historyCrop === LC_FUNGICIDE_KEY && doc.doc_type === 'LABEL_CLAIM_FUNGICIDE') {
+        await openLabelClaimFungicideHistory()
       } else if (historyCrop && doc.crop_cosh_id === historyCrop) {
         await openHistory(historyCrop)
       }
@@ -510,6 +558,128 @@ export default function UploadDocsPage() {
         })}
       </div>
 
+      {/* ── Label Claim · Fungicides — upload form ──────────────── */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 mt-8 mb-6">
+        <h2 className="text-base font-semibold text-slate-900">Label Claim · Fungicides</h2>
+        <p className="text-xs text-slate-500 mt-0.5 mb-4">
+          Upload the CIBRC fungicide label-claim xlsx (one master file
+          covers every crop). Validation + normalisation runs in one step;
+          the old version (if any) moves to history.
+        </p>
+        <div className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-3 items-end">
+          <label className="block">
+            <span className="text-xs font-medium text-slate-700">Excel file (.xlsx)</span>
+            <input
+              id="upload-fi-xlsx"
+              type="file"
+              accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              onChange={e => setFiFile(e.target.files?.[0] || null)}
+              className="mt-1 w-full text-sm file:mr-3 file:py-2 file:px-3 file:rounded-md file:border-0 file:bg-slate-100 file:text-slate-700 hover:file:bg-slate-200"
+            />
+          </label>
+          <button
+            onClick={doUploadLabelClaimFungicide}
+            disabled={fiUploading || !fiFile}
+            className="shrink-0 h-10 text-sm bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-medium px-4 rounded-lg">
+            {fiUploading ? 'Uploading…' : 'Upload'}
+          </button>
+        </div>
+        {fiUploadError && (
+          <p className="text-xs text-red-600 mt-3">✗ {fiUploadError}</p>
+        )}
+        {fiLastUploadId && !fiUploadError && !fiUploading && (
+          <p className="text-xs text-emerald-700 mt-3">
+            ✓ Uploaded. Expand the row below to see the report.
+          </p>
+        )}
+      </div>
+
+      {/* ── Label Claim · Fungicides — current document ─────────── */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden mb-6">
+        <div className="px-5 py-3 border-b border-slate-200 bg-slate-50">
+          <h2 className="text-sm font-semibold text-slate-800">Current Label Claim · Fungicides document</h2>
+        </div>
+        {loading ? (
+          <p className="text-center py-12 text-slate-400 text-sm">Loading…</p>
+        ) : fiDocs.length === 0 ? (
+          <p className="text-center py-12 text-slate-400 text-sm">No document yet. Upload one above.</p>
+        ) : fiDocs.map(d => {
+          const isExpanded = expanded === d.id
+          const s = d.summary || {}
+          const errBadge = (s.error_count ?? 0) > 0
+          const warnBadge = (s.warning_count ?? 0) > 0
+          return (
+            <div key={d.id} className="border-b border-slate-100 last:border-0">
+              <div
+                className="px-5 py-3 flex items-center justify-between gap-4 cursor-pointer hover:bg-slate-50"
+                onClick={() => setExpanded(isExpanded ? null : d.id)}>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-sm font-medium text-slate-900">Fungicides</span>
+                    <span className="text-xs text-slate-500 bg-slate-100 px-2 py-0.5 rounded">v{d.version}</span>
+                    <PublishChip doc={d} />
+                    <span className="text-xs text-slate-500">{d.original_filename}</span>
+                  </div>
+                  <div className="flex items-center gap-2 mt-1 text-xs text-slate-500">
+                    <span>{new Date(d.uploaded_at).toLocaleString()}</span>
+                    <span>·</span>
+                    <span>{s.row_count ?? 0} rows</span>
+                    {errBadge && (
+                      <span className="ml-1 text-red-600">
+                        {s.error_count} error{(s.error_count ?? 0) > 1 ? 's' : ''}
+                      </span>
+                    )}
+                    {warnBadge && (
+                      <span className="ml-1 text-amber-700">
+                        {s.warning_count} warning{(s.warning_count ?? 0) > 1 ? 's' : ''}
+                      </span>
+                    )}
+                    {(s.auto_correction_count ?? 0) > 0 && (
+                      <span className="ml-1 text-sky-700">
+                        {s.auto_correction_count} auto-correction{(s.auto_correction_count ?? 0) > 1 ? 's' : ''}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    onClick={e => { e.stopPropagation(); togglePublish(d) }}
+                    disabled={publishingId === d.id}
+                    className={`text-xs font-medium px-3 py-1 rounded-md disabled:opacity-50 ${
+                      d.published_at
+                        ? 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    }`}>
+                    {publishingId === d.id
+                      ? '…'
+                      : d.published_at ? 'Unpublish' : 'Publish to CP'}
+                  </button>
+                  <button
+                    onClick={e => { e.stopPropagation(); downloadUrl(d.id, 'original') }}
+                    className="text-xs text-slate-600 hover:text-blue-600 underline">
+                    Original
+                  </button>
+                  {d.normalised_s3_url && (
+                    <button
+                      onClick={e => { e.stopPropagation(); downloadUrl(d.id, 'normalised') }}
+                      className="text-xs text-slate-600 hover:text-blue-600 underline">
+                      Normalised
+                    </button>
+                  )}
+                  <button
+                    onClick={e => { e.stopPropagation(); openLabelClaimFungicideHistory() }}
+                    className="text-xs text-slate-500 hover:text-slate-800 underline">
+                    History
+                  </button>
+                  <span className="text-slate-400 text-sm">{isExpanded ? '▾' : '▸'}</span>
+                </div>
+              </div>
+              {isExpanded && <ReportView report={d.report} />}
+            </div>
+          )
+        })}
+      </div>
+
       {/* ── History drawer ────────────────────────────────────────── */}
       {historyCrop && (
         <div
@@ -522,7 +692,9 @@ export default function UploadDocsPage() {
               <h3 className="text-base font-semibold text-slate-900">
                 History — {historyCrop === LC_INSECTICIDE_KEY
                   ? 'Label Claim · Insecticides'
-                  : (cropById.get(historyCrop)?.name_en ?? historyCrop)}
+                  : historyCrop === LC_FUNGICIDE_KEY
+                    ? 'Label Claim · Fungicides'
+                    : (cropById.get(historyCrop)?.name_en ?? historyCrop)}
               </h3>
               <button onClick={() => setHistoryCrop(null)} className="text-slate-500 hover:text-slate-800">✕</button>
             </div>
