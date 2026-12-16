@@ -36,6 +36,14 @@ type Client = {
   input_alert_lead_days?: number | null
   // v2 (2026-09-22 Checkbox 3) — hybrid mode toggle.
   in_app_orders_enabled?: boolean
+  // 2026-12-16 — Internal Training (spec v0.3) SA toggle. When true,
+  // the active CA can create training sessions for this Client's own
+  // field team. See ~/Desktop/internal_training_spec_v0.3_2026-12-16.md.
+  internal_training_enabled?: boolean
+  // Client flavour markers — read-only here, used to disable the
+  // Internal Training checkbox on sandbox clients.
+  is_training?: boolean
+  is_coaching?: boolean
   rejection_reason: string | null; approved_at: string | null; created_at: string
   /** Backend-computed env-driven login URL — built from FRONTEND_BASE_URL.
    *  Replaced the previously hardcoded `https://rootstalk.in/<short_name>`
@@ -274,6 +282,8 @@ export default function ClientDetailPage() {
       subscription_fee_paise: client.subscription_fee_paise ?? null,
       input_alert_lead_days: client.input_alert_lead_days ?? null,
       in_app_orders_enabled: !!client.in_app_orders_enabled,
+      // 2026-12-16 — Internal Training SA toggle.
+      internal_training_enabled: !!client.internal_training_enabled,
     })
     setShowEdit(true)
   }
@@ -989,6 +999,35 @@ export default function ClientDetailPage() {
                     </p>
                   </div>
                 )}
+              </div>
+
+              {/* Internal Training (2026-12-16) — see
+                  ~/Desktop/internal_training_spec_v0.3_2026-12-16.md.
+                  Gates whether the active CA can create training sessions
+                  for this Client's own field team. Disabled on sandbox
+                  clients (backend also refuses with 422). */}
+              <div className="border-t border-slate-200 pt-4">
+                <label className={`flex items-start gap-2 ${client?.is_training || client?.is_coaching ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'}`}>
+                  <input type="checkbox"
+                    checked={!!editForm.internal_training_enabled}
+                    disabled={client?.is_training || client?.is_coaching}
+                    onChange={e => setEditForm(f => ({
+                      ...f,
+                      internal_training_enabled: e.target.checked,
+                    }))}
+                    className="w-4 h-4 mt-0.5 accent-purple-600" />
+                  <span className="text-sm text-slate-700">
+                    Enable Internal Training
+                    <span className="block text-xs text-slate-500 mt-0.5">
+                      Lets the Client&apos;s active CA create short (≤3 days)
+                      in-person training sessions for their own field team
+                      on the PWA. Trainees get +913xxx phones (no SMS, OTP
+                      in-app); all training data is isolated in a workspace
+                      Client and auto-deleted at session end. Sandbox
+                      clients can&apos;t enable this.
+                    </span>
+                  </span>
+                </label>
               </div>
 
               <div>
