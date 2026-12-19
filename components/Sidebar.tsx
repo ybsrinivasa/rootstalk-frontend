@@ -135,6 +135,11 @@ const ALL_NAV: NavItem[] = [
   { href: '/reports/csv-downloads', label: 'CSV Download Audit', Icon: IconBook,       roles: ['SA'],              group: 'PLATFORM' },
   { href: '/clients',              label: 'Companies',          Icon: IconBuilding,   roles: ['SA', 'RM'],        group: 'PLATFORM' },
   { href: '/languages',            label: 'Languages',          Icon: IconGlobe,      roles: ['SA'],              group: 'PLATFORM' },
+  // 2026-12-19 — Two-tier pricing rollout: SA controls global base;
+  // monthly settlements is the eywafarm-to-client markup payout
+  // workflow (see project_two_tier_pricing_direction_2026_12_18.md).
+  { href: '/platform-settings',    label: 'Pricing (Base)',     Icon: IconTag,        roles: ['SA'],              group: 'PLATFORM' },
+  { href: '/settlements',          label: 'Settlements',        Icon: IconBook,       roles: ['SA'],              group: 'PLATFORM' },
   { href: '/sync',                 label: 'Sync Log',           Icon: IconRefresh,    roles: ['SA'],              group: 'PLATFORM' },
   { href: '/upload-docs',          label: 'Upload Documents',   Icon: IconBook,       roles: ['SA'],              group: 'PLATFORM' },
   { href: '/cosh-crops',           label: 'Cosh Crops',         Icon: IconLeaf,       roles: ['SA', 'CM'],        group: 'PLATFORM' },
