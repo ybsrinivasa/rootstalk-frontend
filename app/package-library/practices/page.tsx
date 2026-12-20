@@ -365,6 +365,40 @@ export default function PackageLibraryPracticesPage() {
   )
 }
 
+// 2026-12-20 — Turn "pre-sowing/planting" → "Pre-Sowing/Planting".
+// Capitalises the first letter of every word, where a "word" is any
+// run of word-chars delimited by non-word chars (space, hyphen,
+// slash). Everything after the leading letter is left as-is so an
+// intentionally-cased acronym like "NPK" stays "NPK".
+function toTitleCase(s: string): string {
+  return s.replace(/\b(\w)/g, c => c.toUpperCase())
+}
+
+// 2026-12-20 — Stable soft-pastel palette for top-level category
+// cards. One accent per entry: `border` for the 4px left stripe,
+// `tint` for the header background wash. Luminosity is kept roughly
+// constant across entries so no one entry visually screams louder
+// than another. Assignment is a hash of category.id so re-ordering
+// the categories doesn't scramble the mapping.
+const CATEGORY_ACCENTS: Array<{ border: string; tint: string }> = [
+  { border: '#86B99A', tint: 'rgba(134, 185, 154, 0.08)' }, // sage
+  { border: '#8FB4D8', tint: 'rgba(143, 180, 216, 0.08)' }, // sky
+  { border: '#E5A989', tint: 'rgba(229, 169, 137, 0.09)' }, // peach
+  { border: '#B199C9', tint: 'rgba(177, 153, 201, 0.08)' }, // lavender
+  { border: '#D9C06B', tint: 'rgba(217, 192, 107, 0.10)' }, // lemon
+  { border: '#D08FA0', tint: 'rgba(208, 143, 160, 0.09)' }, // rose
+]
+
+function accentForCategoryId(id: string): { border: string; tint: string } {
+  // djb2-ish string hash — cheap, well-distributed enough for a
+  // 6-bucket mod.
+  let h = 5381
+  for (let i = 0; i < id.length; i++) {
+    h = ((h << 5) + h + id.charCodeAt(i)) >>> 0
+  }
+  return CATEGORY_ACCENTS[h % CATEGORY_ACCENTS.length]
+}
+
 function CategoryBlock({
   node, depth, practicesByCategory, labelClaimChips, onAdd, onEdit, onDelete, onTogglePublish, onNoteSave,
 }: {
@@ -380,12 +414,26 @@ function CategoryBlock({
 }) {
   const direct = practicesByCategory[node.id] || []
   const indentPx = (depth - 1) * 16
+  const isTopLevel = depth === 1
+  // 2026-12-20 — Top-level categories get Title Case + larger font +
+  // a coloured left-border accent for visual anchoring. Sub-categories
+  // stay in the existing muted slate styling so the hierarchy reads
+  // top-level ≫ sub. Colour assignment is a stable hash off category.id
+  // so re-ordering doesn't scramble the mapping ("lavender = Nutrient
+  // management" persists).
+  const displayName = isTopLevel ? toTitleCase(node.name) : node.name
+  const accent = isTopLevel ? accentForCategoryId(node.id) : null
   return (
     <div className="bg-white border border-slate-200 rounded-xl overflow-hidden"
-      style={{ marginLeft: `${indentPx}px` }}>
-      <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-        <div className="text-sm font-semibold text-slate-800">
-          {node.name}
+      style={{
+        marginLeft: `${indentPx}px`,
+        borderLeftWidth: isTopLevel ? '4px' : undefined,
+        borderLeftColor: accent?.border,
+      }}>
+      <div className={`px-4 ${isTopLevel ? 'py-3' : 'py-2'} border-b border-slate-200 flex items-center justify-between`}
+        style={{ background: isTopLevel ? accent!.tint : undefined }}>
+        <div className={`font-semibold text-slate-800 ${isTopLevel ? 'text-base' : 'text-sm'}`}>
+          {displayName}
           <span className="ml-2 text-xs font-normal text-slate-500">
             {direct.length} practice{direct.length === 1 ? '' : 's'}
           </span>
