@@ -69,6 +69,10 @@ interface Practice {
   // 2026-12-11 — SA/CM → CA SE guidance; library-only.
   curator_note: string | null
   elements: PracticeElement[]
+  // 2026-12-20 — Server-computed humanised value chip (e.g. "60 · cm")
+  // for non-input / spacing / sowing practices where
+  // common_name_of_input + general_information are both empty.
+  values_summary: string | null
   created_at: string
   updated_at: string
 }
@@ -406,11 +410,20 @@ function CategoryBlock({
                     ) : (
                       <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold">PUBLISHED</span>
                     )}
-                    <span>{p.common_name_of_input || p.general_information || '(blank)'}</span>
+                    {(p.common_name_of_input || p.general_information) && (
+                      <span>{p.common_name_of_input || p.general_information}</span>
+                    )}
                   </div>
                   <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-2">
                     <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l0_type}</span>
                     <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l1_type} · {p.l2_type}</span>
+                    {/* 2026-12-20 — Humanised data after the L0-L1-L2 taxonomy chips.
+                        Backend computes values_summary by resolving Cosh unit refs
+                        and joining non-blank element values with " · ". None when
+                        there's nothing meaningful (renderer just skips the chip). */}
+                    {p.values_summary && (
+                      <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.values_summary}</span>
+                    )}
                     {labelClaimChips[p.id] === 'CROP' && (
                       <span className="bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded font-semibold"
                         title="CIBRC-approved for this crop (any pest).">
