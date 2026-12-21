@@ -23,6 +23,7 @@ import { useEffect, useMemo, useState } from 'react'
 import AdminLayout from '@/components/AdminLayout'
 import api from '@/lib/api'
 import { PracticeFormModal, type ExistingPractice } from '@/components/advisory-authoring/PracticeFormModal'
+import { CropStoryPanel } from '@/components/CropStoryPanel'
 
 interface CoshCrop {
   cosh_id: string
@@ -308,6 +309,13 @@ export default function PackageLibraryPracticesPage() {
               />
             ))}
           </div>
+        )}
+
+        {cropId && (
+          <CropStoryPanel
+            cropCoshId={cropId}
+            cropName={crops.find(c => c.cosh_id === cropId)?.name_en || cropId}
+          />
         )}
       </div>
 
