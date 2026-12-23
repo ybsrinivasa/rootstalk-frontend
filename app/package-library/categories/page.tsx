@@ -14,9 +14,18 @@
  *   PATCH  /sa/package-categories/{id}      {name?, display_order?}
  *   DELETE /sa/package-categories/{id}
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useState, createContext, useContext, type CSSProperties } from 'react'
 import AdminLayout from '@/components/AdminLayout'
 import api from '@/lib/api'
+import {
+  DndContext, closestCenter, PointerSensor, KeyboardSensor,
+  useSensor, useSensors, type DragEndEvent,
+} from '@dnd-kit/core'
+import {
+  SortableContext, verticalListSortingStrategy, arrayMove,
+  sortableKeyboardCoordinates, useSortable,
+} from '@dnd-kit/sortable'
+import { CSS } from '@dnd-kit/utilities'
 
 interface CategoryNode {
   id: string
@@ -117,6 +126,41 @@ export default function PackageLibraryCategoriesPage() {
     }
   }
 
+  // Drag-and-drop sibling reorder (2026-12-23). Each parent-scope is
+  // its own SortableContext — top-level roots + each category's
+  // children form independent sortable lists. No reparenting (per
+  // Option A settled 2026-12-23 — dropping outside the source list
+  // is a no-op).
+  const dndSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  )
+
+  async function handleDragEnd(parentId: string | null, event: DragEndEvent) {
+    const { active, over } = event
+    if (!over || active.id === over.id) return
+    const siblings = parentId === null
+      ? tree
+      : findChildren(tree, parentId)
+    if (!siblings) return
+    const oldIndex = siblings.findIndex(n => n.id === active.id)
+    const newIndex = siblings.findIndex(n => n.id === over.id)
+    if (oldIndex === -1 || newIndex === -1) return
+    const reordered = arrayMove(siblings, oldIndex, newIndex)
+    // Optimistic: patch the tree in place, revert on error.
+    const prev = tree
+    setTree(patchChildren(tree, parentId, reordered))
+    try {
+      await api.put('/sa/package-categories/reorder', {
+        parent_id: parentId,
+        category_ids: reordered.map(n => n.id),
+      })
+    } catch {
+      setTree(prev)
+      alert('Reorder failed. Please try again.')
+    }
+  }
+
   return (
     <AdminLayout>
       <div className="max-w-4xl mx-auto px-4 py-6">
@@ -154,22 +198,30 @@ export default function PackageLibraryCategoriesPage() {
 
         {!loading && tree.length > 0 && (
           <div className="bg-white border border-slate-200 rounded-xl divide-y">
-            {tree.map(node => (
-              <TreeNode
-                key={node.id} node={node} depth={1}
-                expanded={expanded}
-                onToggle={toggleExpand}
-                onAddChild={(parent) => setForm({
-                  mode: 'create', parent_id: parent.id,
-                  parent_name: parent.name, name: '', display_order: 0,
-                })}
-                onEdit={(n) => setForm({
-                  mode: 'edit', id: n.id,
-                  name: n.name, display_order: n.display_order,
-                })}
-                onDelete={(n) => { setDeleteNode(n); setDeleteError('') }}
-              />
-            ))}
+            <DndContext sensors={dndSensors} collisionDetection={closestCenter}
+              onDragEnd={(e) => handleDragEnd(null, e)}>
+              <SortableContext items={tree.map(n => n.id)}
+                strategy={verticalListSortingStrategy}>
+                {tree.map(node => (
+                  <TreeNode
+                    key={node.id} node={node} depth={1}
+                    expanded={expanded}
+                    onToggle={toggleExpand}
+                    onAddChild={(parent) => setForm({
+                      mode: 'create', parent_id: parent.id,
+                      parent_name: parent.name, name: '', display_order: 0,
+                    })}
+                    onEdit={(n) => setForm({
+                      mode: 'edit', id: n.id,
+                      name: n.name, display_order: n.display_order,
+                    })}
+                    onDelete={(n) => { setDeleteNode(n); setDeleteError('') }}
+                    dndSensors={dndSensors}
+                    onChildDragEnd={handleDragEnd}
+                  />
+                ))}
+              </SortableContext>
+            </DndContext>
           </div>
         )}
       </div>
@@ -267,6 +319,29 @@ export default function PackageLibraryCategoriesPage() {
   )
 }
 
+// Helpers for the optimistic tree-patch after drag-reorder.
+function findChildren(tree: CategoryNode[], parentId: string): CategoryNode[] | null {
+  for (const n of tree) {
+    if (n.id === parentId) return n.children
+    const nested = findChildren(n.children, parentId)
+    if (nested) return nested
+  }
+  return null
+}
+
+function patchChildren(
+  tree: CategoryNode[], parentId: string | null, reordered: CategoryNode[],
+): CategoryNode[] {
+  if (parentId === null) return reordered
+  return tree.map(n => {
+    if (n.id === parentId) return { ...n, children: reordered }
+    return { ...n, children: patchChildren(n.children, parentId, reordered) }
+  })
+}
+
+type DragListeners = Record<string, (event: unknown) => void> | undefined
+const CategoryDragHandleContext = createContext<DragListeners>(undefined)
+
 interface TreeNodeProps {
   node: CategoryNode
   depth: number
@@ -275,65 +350,107 @@ interface TreeNodeProps {
   onAddChild: (parent: CategoryNode) => void
   onEdit: (n: CategoryNode) => void
   onDelete: (n: CategoryNode) => void
+  dndSensors: ReturnType<typeof useSensors>
+  onChildDragEnd: (parentId: string | null, event: DragEndEvent) => void
 }
 
-function TreeNode({ node, depth, expanded, onToggle, onAddChild, onEdit, onDelete }: TreeNodeProps) {
+function TreeNode({
+  node, depth, expanded, onToggle, onAddChild, onEdit, onDelete,
+  dndSensors, onChildDragEnd,
+}: TreeNodeProps) {
   const hasChildren = node.children.length > 0
   const isExpanded = expanded.has(node.id)
   const canAddChild = depth < MAX_DEPTH
-  // Visual indent — 20px per depth level (depth=1 is root).
   const indentPx = (depth - 1) * 20
+  const {
+    attributes, listeners, setNodeRef, transform, transition, isDragging,
+  } = useSortable({ id: node.id })
+  const style: CSSProperties = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    opacity: isDragging ? 0.5 : 1,
+  }
   return (
     <>
-      <div className="flex items-center gap-2 px-3 py-2 hover:bg-slate-50"
-        style={{ paddingLeft: `${indentPx + 12}px` }}>
-        {hasChildren ? (
-          <button onClick={() => onToggle(node.id)}
-            className="text-slate-400 hover:text-slate-700 w-5 h-5 flex items-center justify-center">
-            {isExpanded ? '▾' : '▸'}
-          </button>
-        ) : (
-          <span className="w-5 h-5" />
-        )}
-        <span className="text-sm text-slate-900 font-medium flex-1">
-          {node.name}
-        </span>
-        {node.practice_count > 0 && (
-          <span className="text-[11px] bg-slate-100 text-slate-600 px-2 py-0.5 rounded-full">
-            {node.practice_count} practice{node.practice_count === 1 ? '' : 's'}
-          </span>
-        )}
-        <span className="text-[11px] text-slate-400 w-10 text-right">
-          #{node.display_order}
-        </span>
-        <div className="flex items-center gap-1">
-          {canAddChild && (
-            <button onClick={() => onAddChild(node)}
-              className="text-[11px] text-emerald-700 hover:bg-emerald-50 border border-emerald-200 rounded px-2 py-0.5"
-              title={`Add a sub-category under ${node.name}`}>
-              + Child
+      <div ref={setNodeRef} style={style} {...attributes}>
+        <div className="flex items-center gap-2 px-3 py-2 hover:bg-slate-50"
+          style={{ paddingLeft: `${indentPx + 12}px` }}>
+          <CategoryDragHandleContext.Provider value={listeners as DragListeners}>
+            <DragHandle />
+          </CategoryDragHandleContext.Provider>
+          {hasChildren ? (
+            <button onClick={() => onToggle(node.id)}
+              className="text-slate-400 hover:text-slate-700 w-5 h-5 flex items-center justify-center">
+              {isExpanded ? '▾' : '▸'}
             </button>
+          ) : (
+            <span className="w-5 h-5" />
           )}
-          <button onClick={() => onEdit(node)}
-            className="text-[11px] text-slate-700 hover:bg-slate-100 border border-slate-200 rounded px-2 py-0.5">
-            Rename
-          </button>
-          <button onClick={() => onDelete(node)}
-            className="text-[11px] text-red-700 hover:bg-red-50 border border-red-200 rounded px-2 py-0.5">
-            Delete
-          </button>
+          <span className="text-sm text-slate-900 font-medium flex-1">
+            {node.name}
+          </span>
+          {node.practice_count > 0 && (
+            <span className="text-[11px] bg-slate-100 text-slate-600 px-2 py-0.5 rounded-full">
+              {node.practice_count} practice{node.practice_count === 1 ? '' : 's'}
+            </span>
+          )}
+          <span className="text-[11px] text-slate-400 w-10 text-right">
+            #{node.display_order}
+          </span>
+          <div className="flex items-center gap-1">
+            {canAddChild && (
+              <button onClick={() => onAddChild(node)}
+                className="text-[11px] text-emerald-700 hover:bg-emerald-50 border border-emerald-200 rounded px-2 py-0.5"
+                title={`Add a sub-category under ${node.name}`}>
+                + Child
+              </button>
+            )}
+            <button onClick={() => onEdit(node)}
+              className="text-[11px] text-slate-700 hover:bg-slate-100 border border-slate-200 rounded px-2 py-0.5">
+              Rename
+            </button>
+            <button onClick={() => onDelete(node)}
+              className="text-[11px] text-red-700 hover:bg-red-50 border border-red-200 rounded px-2 py-0.5">
+              Delete
+            </button>
+          </div>
         </div>
       </div>
-      {isExpanded && hasChildren && node.children.map(c => (
-        <TreeNode
-          key={c.id} node={c} depth={depth + 1}
-          expanded={expanded}
-          onToggle={onToggle}
-          onAddChild={onAddChild}
-          onEdit={onEdit}
-          onDelete={onDelete}
-        />
-      ))}
+      {isExpanded && hasChildren && (
+        <DndContext sensors={dndSensors} collisionDetection={closestCenter}
+          onDragEnd={(e) => onChildDragEnd(node.id, e)}>
+          <SortableContext items={node.children.map(c => c.id)}
+            strategy={verticalListSortingStrategy}>
+            {node.children.map(c => (
+              <TreeNode
+                key={c.id} node={c} depth={depth + 1}
+                expanded={expanded}
+                onToggle={onToggle}
+                onAddChild={onAddChild}
+                onEdit={onEdit}
+                onDelete={onDelete}
+                dndSensors={dndSensors}
+                onChildDragEnd={onChildDragEnd}
+              />
+            ))}
+          </SortableContext>
+        </DndContext>
+      )}
     </>
+  )
+}
+
+function DragHandle() {
+  const listeners = useContext(CategoryDragHandleContext)
+  return (
+    <button type="button" {...(listeners || {})}
+      className="text-slate-300 hover:text-slate-500 cursor-grab active:cursor-grabbing"
+      title="Drag to reorder among siblings"
+      aria-label="Drag to reorder">
+      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+          d="M4 8h16M4 16h16" />
+      </svg>
+    </button>
   )
 }

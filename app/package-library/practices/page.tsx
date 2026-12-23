@@ -19,11 +19,20 @@
  *   PATCH /sa/package-practices/{id}                   — update
  *   DELETE /sa/package-practices/{id}                  — delete
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, createContext, useContext, type CSSProperties } from 'react'
 import AdminLayout from '@/components/AdminLayout'
 import api from '@/lib/api'
 import { PracticeFormModal, type ExistingPractice } from '@/components/advisory-authoring/PracticeFormModal'
 import { CropStoryPanel } from '@/components/CropStoryPanel'
+import {
+  DndContext, closestCenter, PointerSensor, KeyboardSensor,
+  useSensor, useSensors, useDroppable, type DragEndEvent,
+} from '@dnd-kit/core'
+import {
+  SortableContext, verticalListSortingStrategy, arrayMove,
+  sortableKeyboardCoordinates, useSortable,
+} from '@dnd-kit/sortable'
+import { CSS } from '@dnd-kit/utilities'
 
 interface CoshCrop {
   cosh_id: string
@@ -251,6 +260,99 @@ export default function PackageLibraryPracticesPage() {
     : formCtx?.mode === 'edit' ? formCtx.practice.category_id
     : ''
 
+  // Drag-and-drop for practices across + within categories (2026-12-23).
+  // One top-level DndContext wraps every CategoryBlock. Each category's
+  // practice list is its own SortableContext (items = practice ids in
+  // display_order). Empty categories are droppable via useDroppable with
+  // id = `drop-${categoryId}` so practices can be dragged into them too.
+  //
+  // On drop: build the destination category's new ordered list, call the
+  // reorder endpoint, optimistic UI. Cross-category drag updates the
+  // practice's category_id server-side; source-category gaps in
+  // display_order are harmless.
+  const dndSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  )
+
+  async function handlePracticeDragEnd(event: DragEndEvent) {
+    const { active, over } = event
+    if (!over) return
+    const activeId = String(active.id)
+    const overId = String(over.id)
+    if (activeId === overId) return
+
+    const activePractice = practices.find(p => p.id === activeId)
+    if (!activePractice) return
+
+    // Resolve destination (category_id + insert index).
+    let destCategoryId: string
+    let destIndex: number
+    if (overId.startsWith('drop-')) {
+      destCategoryId = overId.slice('drop-'.length)
+      const destList = (practicesByCategory[destCategoryId] || [])
+        .slice()
+        .sort((a, b) => a.display_order - b.display_order)
+      destIndex = destList.length
+    } else {
+      const overPractice = practices.find(p => p.id === overId)
+      if (!overPractice) return
+      destCategoryId = overPractice.category_id
+      const destList = (practicesByCategory[destCategoryId] || [])
+        .slice()
+        .sort((a, b) => a.display_order - b.display_order)
+      destIndex = destList.findIndex(p => p.id === overId)
+      if (destIndex === -1) destIndex = destList.length
+    }
+
+    const srcCategoryId = activePractice.category_id
+    const destList = (practicesByCategory[destCategoryId] || [])
+      .slice()
+      .sort((a, b) => a.display_order - b.display_order)
+
+    let newDestList: Practice[]
+    if (srcCategoryId === destCategoryId) {
+      const oldIdx = destList.findIndex(p => p.id === activeId)
+      if (oldIdx === -1 || oldIdx === destIndex) return
+      newDestList = arrayMove(destList, oldIdx, destIndex)
+    } else {
+      newDestList = [...destList]
+      // Insert at destIndex (end if destIndex === length)
+      newDestList.splice(destIndex, 0, { ...activePractice, category_id: destCategoryId })
+    }
+
+    // Optimistic patch — update the full practices array so every
+    // affected category's render reflects the new state.
+    const prev = practices
+    const movedIds = new Set(newDestList.map(p => p.id))
+    const nextPractices: Practice[] = []
+    // Keep practices not in the destination list untouched EXCEPT clear
+    // the active's old category reference (it's being moved).
+    for (const p of practices) {
+      if (movedIds.has(p.id)) continue
+      nextPractices.push(p)
+    }
+    // Re-add the destination list with fresh display_order + category_id.
+    newDestList.forEach((p, idx) => {
+      nextPractices.push({
+        ...p,
+        category_id: destCategoryId,
+        display_order: idx + 1,
+      })
+    })
+    setPractices(nextPractices)
+
+    try {
+      await api.put('/sa/package-practices/reorder', {
+        category_id: destCategoryId,
+        practice_ids: newDestList.map(p => p.id),
+      })
+    } catch {
+      setPractices(prev)
+      alert('Reorder failed. Please try again.')
+    }
+  }
+
   return (
     <AdminLayout>
       <div className="max-w-5xl mx-auto px-4 py-6">
@@ -295,20 +397,23 @@ export default function PackageLibraryPracticesPage() {
         {cropId && loading && <p className="text-sm text-slate-500">Loading practices…</p>}
 
         {cropId && !loading && categoryOptions.length > 0 && (
-          <div className="space-y-4">
-            {tree.map(root => (
-              <CategoryBlock
-                key={root.id} node={root} depth={1}
-                practicesByCategory={practicesByCategory}
-                labelClaimChips={labelClaimChips}
-                onNoteSave={saveCuratorNote}
-                onAdd={(categoryId) => setFormCtx({ mode: 'create', categoryId })}
-                onEdit={(p) => setFormCtx({ mode: 'edit', practice: p })}
-                onDelete={(p) => { setDeleteRow(p); setDeleteError('') }}
-                onTogglePublish={togglePublish}
-              />
-            ))}
-          </div>
+          <DndContext sensors={dndSensors} collisionDetection={closestCenter}
+            onDragEnd={handlePracticeDragEnd}>
+            <div className="space-y-4">
+              {tree.map(root => (
+                <CategoryBlock
+                  key={root.id} node={root} depth={1}
+                  practicesByCategory={practicesByCategory}
+                  labelClaimChips={labelClaimChips}
+                  onNoteSave={saveCuratorNote}
+                  onAdd={(categoryId) => setFormCtx({ mode: 'create', categoryId })}
+                  onEdit={(p) => setFormCtx({ mode: 'edit', practice: p })}
+                  onDelete={(p) => { setDeleteRow(p); setDeleteError('') }}
+                  onTogglePublish={togglePublish}
+                />
+              ))}
+            </div>
+          </DndContext>
         )}
 
         {cropId && (
@@ -420,9 +525,18 @@ function CategoryBlock({
   onTogglePublish: (p: Practice) => void
   onNoteSave: (practiceId: string, next: string) => Promise<void>
 }) {
-  const direct = practicesByCategory[node.id] || []
+  const direct = (practicesByCategory[node.id] || [])
+    .slice()
+    .sort((a, b) => a.display_order - b.display_order)
   const indentPx = (depth - 1) * 16
   const isTopLevel = depth === 1
+  // Make the practices-list area of this category a drop target so an
+  // empty category (or a category where you want to drop below the last
+  // existing practice) can still receive a cross-category drag.
+  const { setNodeRef: setDroppableRef, isOver } = useDroppable({
+    id: `drop-${node.id}`,
+    data: { categoryId: node.id },
+  })
   // 2026-12-20 — Top-level categories get Title Case + larger font +
   // a coloured left-border accent for visual anchoring. Sub-categories
   // stay in the existing muted slate styling so the hierarchy reads
@@ -451,14 +565,23 @@ function CategoryBlock({
           + Add Practice
         </button>
       </div>
-      {direct.length > 0 && (
-        <div className="divide-y divide-slate-100">
-          {direct
-            .sort((a, b) => a.display_order - b.display_order)
-            .map(p => (
-              <div key={p.id}
+      <div ref={setDroppableRef}
+        className={`divide-y divide-slate-100 ${isOver ? 'bg-emerald-50/40' : ''}`}>
+        {direct.length === 0 && (
+          <div className="px-4 py-3 text-[11px] text-slate-400 italic text-center">
+            {isOver
+              ? 'Drop here to move into this category'
+              : 'No practices yet — drag one here, or click "+ Add Practice" above.'}
+          </div>
+        )}
+        <SortableContext items={direct.map(p => p.id)}
+          strategy={verticalListSortingStrategy}>
+          {direct.map(p => (
+              <SortablePracticeRow key={p.id} id={p.id}>
+              <div
                 className={`px-4 py-2 hover:bg-slate-50 ${p.status === 'DRAFT' ? 'bg-amber-50/40' : ''}`}>
                 <div className="flex items-center gap-3">
+                <PracticeDragHandle />
                 <div className="flex-1 min-w-0">
                   <div className="text-xs font-medium text-slate-900 flex items-center gap-2">
                     {p.status === 'DRAFT' ? (
@@ -536,9 +659,10 @@ function CategoryBlock({
                   onSave={(next) => onNoteSave(p.id, next)}
                 />
               </div>
+              </SortablePracticeRow>
             ))}
-        </div>
-      )}
+        </SortableContext>
+      </div>
       {node.children.length > 0 && (
         <div className="p-2 space-y-2 bg-slate-50/50">
           {node.children.map(c => (
@@ -653,5 +777,47 @@ function CuratorNoteEditor({
         </div>
       </div>
     </div>
+  )
+}
+
+// ── Drag-and-drop for practices (2026-12-23) ────────────────────────
+// Drag handle lives inside each practice row; listeners thread through
+// a context so the row JSX doesn't need prop-plumbing. Same shape as
+// the CCA/CHA/QA reorder on the CA Portal side — see
+// `feedback_broadcastchannel_same_tab_delivery_race_2026_12_22.md`
+// for the pattern.
+type PracticeDragListeners = Record<string, (event: unknown) => void> | undefined
+const PracticeDragHandleContext = createContext<PracticeDragListeners>(undefined)
+
+function SortablePracticeRow({ id, children }: { id: string; children: React.ReactNode }) {
+  const {
+    attributes, listeners, setNodeRef, transform, transition, isDragging,
+  } = useSortable({ id })
+  const style: CSSProperties = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    opacity: isDragging ? 0.5 : 1,
+  }
+  return (
+    <div ref={setNodeRef} style={style} {...attributes}>
+      <PracticeDragHandleContext.Provider value={listeners as PracticeDragListeners}>
+        {children}
+      </PracticeDragHandleContext.Provider>
+    </div>
+  )
+}
+
+function PracticeDragHandle() {
+  const listeners = useContext(PracticeDragHandleContext)
+  return (
+    <button type="button" {...(listeners || {})}
+      className="text-slate-300 hover:text-slate-500 cursor-grab active:cursor-grabbing -ml-1"
+      title="Drag to reorder within category or move across categories"
+      aria-label="Drag to reorder or move this practice">
+      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+          d="M4 8h16M4 16h16" />
+      </svg>
+    </button>
   )
 }
