@@ -247,6 +247,20 @@ interface Props {
     create: () => string
     update: (practiceId: string) => string
   }
+  /** 2026-12-26 v2 — When opening the modal to Edit-a-draft from
+   *  TimelineDraftPanel, pre-populate the L0/L1/L2 cascade +
+   *  elementValues from an AI-generated draft. CM then fills any
+   *  missing mandatory fields (e.g. FORMULATION + AI_CONCENTRATION
+   *  for CHEMICAL_PESTICIDES, which the resolver doesn't fill in
+   *  v2.0) and saves via the normal flow. Only applies in 'create'
+   *  mode; ignored in 'edit' mode where existingPractice wins. */
+  prefill?: {
+    l0: string
+    l1: string
+    l2: string
+    elementValues: Record<string, string>
+    frequency_days?: number | null
+  }
   onClose: () => void
   onSaved: () => void
 }
@@ -254,7 +268,7 @@ interface Props {
 export function PracticeFormModal({
   open, mode, timelineId, contextSubtitle, timelineWindow, cropCoshId,
   areaOrPlant, existingPractice, pipe, usedCommonNames, hiddenL0Types,
-  endpointOverride, onClose, onSaved,
+  endpointOverride, prefill, onClose, onSaved,
 }: Props) {
   const defaultEndpoints = practiceEndpoints(pipe)
   const endpoints = {
@@ -446,6 +460,22 @@ export function PracticeFormModal({
         is_special_input: existingPractice.is_special_input,
         is_brand_locked: !!existingPractice.is_brand_locked,
       })
+    } else if (prefill) {
+      // 2026-12-26 v2 — Pre-populate from an AI-generated draft.
+      // The L2 spec fetch effect below will load the element definitions
+      // once l2_type is set; a second effect downstream of l2Spec loading
+      // will then seed elementValues from prefill.elementValues for the
+      // fields that exist on this L2.
+      setPracticeForm({
+        l0_type: prefill.l0,
+        l1_type: prefill.l1,
+        l2_type: prefill.l2,
+        display_order: '0',
+        is_special_input: false,
+        is_brand_locked: false,
+      })
+      setL2Spec([]); setElementValues({}); setOptionsByField({})
+      setL2Meta({ is_special_input: false, frequency_based: false })
     } else {
       // Pick the first non-hidden L0 from the loaded taxonomy as the
       // create-mode default. Falls back to 'INPUT' when taxonomy
@@ -464,6 +494,30 @@ export function PracticeFormModal({
     setError('')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, mode, existingPractice, taxonomy.length, (hiddenL0Types || []).join(',')])
+
+  // 2026-12-26 v2 — When prefill is provided and the L2 spec has
+  // loaded, seed elementValues from prefill.elementValues (only for
+  // field names that exist on this L2's spec — drops any stray keys
+  // from the draft). Also seeds the *_INTERVAL field from
+  // prefill.frequency_days when the L2 is frequency-based.
+  // Runs once per (open, prefill, l2Spec.length) tuple so it fires
+  // after the L2 spec fetch completes.
+  useEffect(() => {
+    if (!open || !prefill || mode === 'edit' || l2Spec.length === 0) return
+    const next: Record<string, string> = {}
+    const specNames = new Set(l2Spec.map(f => f.name))
+    for (const [name, value] of Object.entries(prefill.elementValues)) {
+      if (specNames.has(name) && value) next[name] = value
+    }
+    if (typeof prefill.frequency_days === 'number') {
+      const interval = l2Spec.find(
+        f => f.name.endsWith('_INTERVAL') && f.source === 'number_2dec',
+      )
+      if (interval) next[interval.name] = String(prefill.frequency_days)
+    }
+    setElementValues(prev => ({ ...prev, ...next }))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, prefill, l2Spec.length, mode])
 
   const currentL0 = taxonomy.find(l0 => l0.id === practiceForm.l0_type)
   const currentL1 = currentL0?.l1.find(l1 => l1.id === practiceForm.l1_type)

@@ -24,6 +24,7 @@
 import { useEffect, useState } from 'react'
 import api from '@/lib/api'
 import { practiceEndpoints, type PipeContext } from '@/lib/advisory-pipe'
+import { PracticeFormModal } from './PracticeFormModal'
 
 interface DraftPractice {
   l0: string
@@ -98,6 +99,8 @@ export function TimelineDraftPanel({
   const [savingAll, setSavingAll] = useState(false)
   const [saveErrors, setSaveErrors] = useState<Record<number, string>>({})
   const [savedIndices, setSavedIndices] = useState<Set<number>>(new Set())
+  // Index of the draft currently open in the Edit-a-draft modal (null = closed).
+  const [editingIdx, setEditingIdx] = useState<number | null>(null)
 
   // Fetch the shared config flag once (gates render — same flag
   // powers v1's ✨ textarea on PracticeFormModal too).
@@ -318,12 +321,20 @@ export function TimelineDraftPanel({
                     )}
                   </div>
                   {!isSaved && (
-                    <button type="button" onClick={() => deleteDraft(idx)}
-                      disabled={savingAll}
-                      className="text-slate-400 hover:text-rose-600 text-sm font-bold px-1 disabled:opacity-40"
-                      aria-label="Delete draft">
-                      ×
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button type="button" onClick={() => setEditingIdx(idx)}
+                        disabled={savingAll}
+                        className="text-indigo-600 hover:text-indigo-800 text-[10px] font-semibold px-1.5 py-0.5 border border-indigo-200 rounded disabled:opacity-40"
+                        aria-label="Edit draft">
+                        Edit
+                      </button>
+                      <button type="button" onClick={() => deleteDraft(idx)}
+                        disabled={savingAll}
+                        className="text-slate-400 hover:text-rose-600 text-sm font-bold px-1 disabled:opacity-40"
+                        aria-label="Delete draft">
+                        ×
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>
@@ -359,6 +370,48 @@ export function TimelineDraftPanel({
           </button>
         </div>
       )}
+
+      {/* Edit-a-draft modal — opens the shared PracticeFormModal
+          pre-populated with the draft's resolved values. CM fills any
+          missing mandatory elements (brand / formulation cascade from
+          the already-resolved common_name) and saves via the normal
+          flow. After save, the draft is marked saved + removed. */}
+      {editingIdx !== null && drafts[editingIdx] && (() => {
+        const d = drafts[editingIdx]
+        const ev: Record<string, string> = {}
+        if (d.common_name_cosh_id) ev['COMMON_NAME'] = d.common_name_cosh_id
+        if (d.application_method_cosh_id) ev['APPLICATION_METHOD'] = d.application_method_cosh_id
+        if (d.dosage_unit_cosh_id) ev['DOSAGE_UNIT'] = d.dosage_unit_cosh_id
+        if (d.dosage_qty) ev['DOSAGE'] = d.dosage_qty
+        if (d.instructions) ev['INSTRUCTIONS'] = d.instructions
+        return (
+          <PracticeFormModal
+            open={true}
+            mode="create"
+            timelineId={timelineId}
+            cropCoshId={cropCoshId || ''}
+            pipe={pipe}
+            prefill={{
+              l0: d.l0,
+              l1: d.l1 || '',
+              l2: d.l2 || '',
+              elementValues: ev,
+              frequency_days: d.frequency_days,
+            }}
+            onClose={() => setEditingIdx(null)}
+            onSaved={() => {
+              // Mark this draft saved + close modal; parent reloads
+              // the timeline's practice list.
+              const idx = editingIdx
+              setEditingIdx(null)
+              if (idx !== null) {
+                setSavedIndices(prev => new Set(prev).add(idx))
+              }
+              onSaveComplete()
+            }}
+          />
+        )
+      })()}
     </div>
   )
 }
