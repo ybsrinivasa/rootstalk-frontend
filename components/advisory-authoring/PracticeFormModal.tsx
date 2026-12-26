@@ -300,7 +300,7 @@ export function PracticeFormModal({
   const [aiDescription, setAiDescription] = useState('')
   const [aiBusy, setAiBusy] = useState(false)
   const [aiError, setAiError] = useState('')
-  const [aiHint, setAiHint] = useState<{ application_method?: string; dosage_unit?: string }>({})
+  const [aiHint, setAiHint] = useState<{ application_method?: string; dosage_unit?: string; common_name?: string }>({})
   const [labelClaimFlag, setLabelClaimFlag] = useState<{
     chemical_name: string; registered_qty: string; registered_unit: string;
     typed_qty: string; typed_unit: string | null; message: string;
@@ -335,6 +335,31 @@ export function PracticeFormModal({
     setLabelClaimReconfirmed(false)
   }, [open])
 
+  /** Match an extracted string against a loaded Cosh option list.
+   *  Returns the cosh_id ONLY when exactly one option matches — any
+   *  ambiguity (0 or 2+ matches) returns null and the caller falls
+   *  back to showing the hint. Conservative: prevents wrong auto-
+   *  selects on multi-match cases.
+   *
+   *  Match strategy: exact case-insensitive first; if none, bidirectional
+   *  contains (useful when Cosh stores "Di-Ammonium Phosphate (DAP)"
+   *  and CM typed "DAP", or vice versa). 2026-12-26.
+   */
+  function matchOption(options: CoshOption[] | undefined, extracted: string): string | null {
+    if (!options || !extracted) return null
+    const needle = extracted.trim().toLowerCase()
+    if (!needle) return null
+    const exact = options.filter(o => (o.name || '').trim().toLowerCase() === needle)
+    if (exact.length === 1) return exact[0].cosh_id
+    if (exact.length > 1) return null
+    const contains = options.filter(o => {
+      const hay = (o.name || '').trim().toLowerCase()
+      return hay.includes(needle) || needle.includes(hay)
+    })
+    if (contains.length === 1) return contains[0].cosh_id
+    return null
+  }
+
   async function handleAiDraft() {
     if (!aiDescription.trim() || !practiceForm.l2_type) return
     setAiBusy(true); setAiError('')
@@ -346,17 +371,22 @@ export function PracticeFormModal({
         dosage_qty: string | null
         dosage_unit: string | null
         frequency_days: number | null
+        common_name_hint: string | null
         label_claim_flag: typeof labelClaimFlag
       }>('/sa/ai-practice-draft', {
         description: aiDescription.trim(),
         crop_cosh_id: cropCoshId || null,
       })
-      // Pre-fill the free-text / numeric element slots that exist on
-      // the current L2 spec. Dropdowns (APPLICATION_METHOD, DOSAGE_UNIT)
-      // are shown as hints below their field instead of auto-selected —
-      // auto-resolving a string to a cosh_ref ID is v2 work.
+      // Pre-fill all element slots that exist on the current L2 spec.
+      // For dropdowns (COMMON_NAME, APPLICATION_METHOD, DOSAGE_UNIT),
+      // try to resolve the extracted string to a cosh_ref via the
+      // already-loaded option list; fall back to showing a hint when
+      // the match is ambiguous or zero (conservative — no wrong
+      // auto-selects).
       const nextValues: Record<string, string> = { ...elementValues }
       const hasField = (name: string) => l2Spec.some(f => f.name === name)
+      const hint: { application_method?: string; dosage_unit?: string; common_name?: string } = {}
+
       if (data.instructions && hasField('INSTRUCTIONS')) {
         nextValues['INSTRUCTIONS'] = data.instructions
       }
@@ -369,11 +399,30 @@ export function PracticeFormModal({
         )
         if (intervalField) nextValues[intervalField.name] = String(data.frequency_days)
       }
+      // COMMON_NAME dropdown match
+      if (data.common_name_hint && hasField('COMMON_NAME')) {
+        const matched = matchOption(optionsByField['COMMON_NAME'], data.common_name_hint)
+        if (matched) nextValues['COMMON_NAME'] = matched
+        else hint.common_name = data.common_name_hint
+      }
+      // APPLICATION_METHOD dropdown match
+      if (data.application_method && hasField('APPLICATION_METHOD')) {
+        const matched = matchOption(optionsByField['APPLICATION_METHOD'], data.application_method)
+        if (matched) nextValues['APPLICATION_METHOD'] = matched
+        else hint.application_method = data.application_method
+      } else if (data.application_method) {
+        hint.application_method = data.application_method
+      }
+      // DOSAGE_UNIT dropdown match
+      if (data.dosage_unit && hasField('DOSAGE_UNIT')) {
+        const matched = matchOption(optionsByField['DOSAGE_UNIT'], data.dosage_unit)
+        if (matched) nextValues['DOSAGE_UNIT'] = matched
+        else hint.dosage_unit = data.dosage_unit
+      } else if (data.dosage_unit) {
+        hint.dosage_unit = data.dosage_unit
+      }
       setElementValues(nextValues)
-      setAiHint({
-        application_method: data.application_method || undefined,
-        dosage_unit: data.dosage_unit || undefined,
-      })
+      setAiHint(hint)
       setLabelClaimFlag(data.label_claim_flag || null)
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: { message?: string } | string } } }
@@ -833,8 +882,11 @@ export function PracticeFormModal({
               {aiError && (
                 <p className="mt-2 text-[11px] text-rose-700">{aiError}</p>
               )}
-              {!aiError && !aiBusy && (aiHint.application_method || aiHint.dosage_unit) && (
+              {!aiError && !aiBusy && (aiHint.application_method || aiHint.dosage_unit || aiHint.common_name) && (
                 <div className="mt-2 text-[11px] text-slate-600 space-y-0.5">
+                  {aiHint.common_name && (
+                    <p>→ Suggested <span className="font-medium">COMMON_NAME</span>: <span className="font-mono">{aiHint.common_name}</span> <span className="text-slate-400">(no unique match in dropdown)</span></p>
+                  )}
                   {aiHint.application_method && (
                     <p>→ Suggested <span className="font-medium">APPLICATION_METHOD</span>: <span className="font-mono">{aiHint.application_method}</span></p>
                   )}
