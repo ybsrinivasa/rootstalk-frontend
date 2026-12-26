@@ -11,6 +11,7 @@ import {
   type LineageRow as SharedLineageRow,
 } from '@/components/advisory-authoring/LineageSection'
 import { PracticeFormModal, type ExistingPractice } from '@/components/advisory-authoring/PracticeFormModal'
+import { TimelineDraftPanel } from '@/components/advisory-authoring/TimelineDraftPanel'
 import { useReadOnlyGuard } from '@/components/advisory-authoring/ReadOnlyGuard'
 import api from '@/lib/api'
 import { practiceShortLabel } from '@/lib/practice-label'
@@ -1105,6 +1106,17 @@ export default function GlobalPackageDetailPage() {
                       <button onClick={() => tryEdit(() => setShowAddPractice(tl.id))} className="text-xs font-medium text-blue-600 mt-2 hover:underline">
                         + Add Practice
                       </button>
+                      {/* 2026-12-26 v2 — Paragraph-to-N-practices drafter.
+                          Collapsed by default when the timeline already
+                          has practices; prominent when it's empty. */}
+                      <TimelineDraftPanel
+                        timelineId={tl.id}
+                        cropCoshId={pkg?.crop_cosh_id || null}
+                        pipe={{ pipe: 'CCA_GLOBAL', parentId: id }}
+                        startCollapsed={(practiceMap[tl.id] || []).length > 0}
+                        onSaveComplete={() => loadPractices(tl.id)}
+                      />
+
 
                       {/* Relations — shared with every other UCAT pipe
                           via `<RelationsSection>` (Batch 39P-b2). The

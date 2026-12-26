@@ -25,6 +25,7 @@ import {
   type LineageRow,
 } from '@/components/advisory-authoring/LineageSection'
 import { PracticeFormModal, type ExistingPractice } from '@/components/advisory-authoring/PracticeFormModal'
+import { TimelineDraftPanel } from '@/components/advisory-authoring/TimelineDraftPanel'
 import api from '@/lib/api'
 import { practiceShortLabel } from '@/lib/practice-label'
 import { extractErrorMessage } from '@/lib/errors'
@@ -640,6 +641,20 @@ export default function GlobalPGDetailPage() {
                             setShowAddPractice(tl.id)
                           }}
                             className="text-xs font-medium text-blue-600 mt-2">+ Add Practice</button>
+                        )}
+                        {isDraft && (
+                          /* 2026-12-26 v2 — Paragraph-to-N-practices drafter.
+                             CHA PGs aren't crop-bound → label-claim check skips
+                             (requires crop context) but segment/classify/resolve
+                             still works. Only rendered on DRAFT PGs for parity
+                             with the manual "+ Add Practice" button above. */
+                          <TimelineDraftPanel
+                            timelineId={tl.id}
+                            cropCoshId={null}
+                            pipe={{ pipe: 'PG_GLOBAL', parentId: pgId }}
+                            startCollapsed={(practiceMap[tl.id] || []).length > 0}
+                            onSaveComplete={() => loadPractices(tl.id)}
+                          />
                         )}
                       </div>
 
