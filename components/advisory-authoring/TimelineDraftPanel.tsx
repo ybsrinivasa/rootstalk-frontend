@@ -36,6 +36,7 @@ interface DraftPractice {
   dosage_qty: string | null
   frequency_days: number | null
   instructions: string | null
+  title: string | null
   common_name_hint: string | null
   application_method_hint: string | null
   dosage_unit_hint: string | null
@@ -149,6 +150,7 @@ export function TimelineDraftPanel({
 
   function draftToCreateBody(d: DraftPractice) {
     const elements: { element_type: string; value?: string; cosh_ref?: string; unit_cosh_id?: string }[] = []
+    if (d.title) elements.push({ element_type: 'TITLE', value: d.title })
     if (d.common_name_cosh_id) elements.push({ element_type: 'COMMON_NAME', cosh_ref: d.common_name_cosh_id })
     if (d.application_method_cosh_id) elements.push({ element_type: 'APPLICATION_METHOD', cosh_ref: d.application_method_cosh_id })
     if (d.dosage_qty) elements.push({ element_type: 'DOSAGE', value: d.dosage_qty })
@@ -379,6 +381,7 @@ export function TimelineDraftPanel({
       {editingIdx !== null && drafts[editingIdx] && (() => {
         const d = drafts[editingIdx]
         const ev: Record<string, string> = {}
+        if (d.title) ev['TITLE'] = d.title
         if (d.common_name_cosh_id) ev['COMMON_NAME'] = d.common_name_cosh_id
         if (d.application_method_cosh_id) ev['APPLICATION_METHOD'] = d.application_method_cosh_id
         if (d.dosage_unit_cosh_id) ev['DOSAGE_UNIT'] = d.dosage_unit_cosh_id
