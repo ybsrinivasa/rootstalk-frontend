@@ -290,12 +290,100 @@ export function PracticeFormModal({
     { verdict: string; message: string | null } | null
   >(null)
 
+  // 2026-12-26 — Paragraph-to-Practice AI drafter (v1). CM types a
+  // prose description; backend parses to pre-fill candidates; dosage
+  // is cross-checked against label-claim data and flagged on mismatch.
+  // Gated on a platform flag (settings.ai_practice_draft_enabled) so
+  // it can be killed instantly if Claude misbehaves. Config is fetched
+  // once on modal open; failure to fetch = button stays hidden.
+  const [aiEnabled, setAiEnabled] = useState(false)
+  const [aiDescription, setAiDescription] = useState('')
+  const [aiBusy, setAiBusy] = useState(false)
+  const [aiError, setAiError] = useState('')
+  const [aiHint, setAiHint] = useState<{ application_method?: string; dosage_unit?: string }>({})
+  const [labelClaimFlag, setLabelClaimFlag] = useState<{
+    chemical_name: string; registered_qty: string; registered_unit: string;
+    typed_qty: string; typed_unit: string | null; message: string;
+  } | null>(null)
+  const [labelClaimReconfirmed, setLabelClaimReconfirmed] = useState(false)
+
   // Load taxonomy on mount.
   useEffect(() => {
     api.get<TaxonomyL0[]>('/practice-taxonomy')
       .then(r => setTaxonomy(r.data))
       .catch(() => setTaxonomy([]))
   }, [])
+
+  // AI-draft feature flag. Fetched once; any failure (403, 503, flag
+  // off, missing API key) means the button stays hidden — zero
+  // user-visible noise.
+  useEffect(() => {
+    api.get<{ enabled: boolean }>('/sa/ai-practice-draft/config')
+      .then(r => setAiEnabled(!!r.data?.enabled))
+      .catch(() => setAiEnabled(false))
+  }, [])
+
+  // Reset AI-draft state every time the modal opens — otherwise a
+  // prior CM's prose or a stale label-claim flag would persist.
+  useEffect(() => {
+    if (!open) return
+    setAiDescription('')
+    setAiError('')
+    setAiBusy(false)
+    setAiHint({})
+    setLabelClaimFlag(null)
+    setLabelClaimReconfirmed(false)
+  }, [open])
+
+  async function handleAiDraft() {
+    if (!aiDescription.trim() || !practiceForm.l2_type) return
+    setAiBusy(true); setAiError('')
+    setLabelClaimFlag(null); setLabelClaimReconfirmed(false); setAiHint({})
+    try {
+      const { data } = await api.post<{
+        instructions: string | null
+        application_method: string | null
+        dosage_qty: string | null
+        dosage_unit: string | null
+        frequency_days: number | null
+        label_claim_flag: typeof labelClaimFlag
+      }>('/sa/ai-practice-draft', {
+        description: aiDescription.trim(),
+        crop_cosh_id: cropCoshId || null,
+      })
+      // Pre-fill the free-text / numeric element slots that exist on
+      // the current L2 spec. Dropdowns (APPLICATION_METHOD, DOSAGE_UNIT)
+      // are shown as hints below their field instead of auto-selected —
+      // auto-resolving a string to a cosh_ref ID is v2 work.
+      const nextValues: Record<string, string> = { ...elementValues }
+      const hasField = (name: string) => l2Spec.some(f => f.name === name)
+      if (data.instructions && hasField('INSTRUCTIONS')) {
+        nextValues['INSTRUCTIONS'] = data.instructions
+      }
+      if (data.dosage_qty && hasField('DOSAGE')) {
+        nextValues['DOSAGE'] = data.dosage_qty
+      }
+      if (typeof data.frequency_days === 'number') {
+        const intervalField = l2Spec.find(
+          f => f.name.endsWith('_INTERVAL') && f.source === 'number_2dec',
+        )
+        if (intervalField) nextValues[intervalField.name] = String(data.frequency_days)
+      }
+      setElementValues(nextValues)
+      setAiHint({
+        application_method: data.application_method || undefined,
+        dosage_unit: data.dosage_unit || undefined,
+      })
+      setLabelClaimFlag(data.label_claim_flag || null)
+    } catch (err: unknown) {
+      const e = err as { response?: { data?: { detail?: { message?: string } | string } } }
+      const d = e?.response?.data?.detail
+      const msg = typeof d === 'string' ? d : d?.message
+      setAiError(msg || 'Draft unavailable. Please fill the form manually.')
+    } finally {
+      setAiBusy(false)
+    }
+  }
 
   // Reset / seed form when modal opens.
   useEffect(() => {
@@ -712,6 +800,69 @@ export function PracticeFormModal({
         </div>
 
         <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
+          {/* 2026-12-26 — Paragraph-to-Practice AI drafter (v1).
+              Hidden entirely when the platform flag is off or the
+              config fetch failed. Button disabled until L2 is picked
+              (parser fills element slots which only exist per L2). */}
+          {aiEnabled && (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3">
+              <label className="block text-sm font-medium text-slate-700 mb-1.5 flex items-center gap-1.5">
+                <span aria-hidden>✨</span>
+                Describe this practice in your own words
+              </label>
+              <textarea
+                value={aiDescription}
+                onChange={e => setAiDescription(e.target.value)}
+                placeholder={'e.g. When pods start forming, spray Imidacloprid 0.3 ml per litre every 10 days if aphids visible on new shoots. Spray in the morning only.'}
+                rows={3}
+                className="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 resize-y"
+              />
+              <div className="mt-2 flex items-center justify-between gap-3">
+                <p className="text-[11px] text-slate-500">
+                  {!practiceForm.l2_type
+                    ? 'Pick L0 / L1 / L2 above first — the parser fills the fields that apply to this practice type.'
+                    : 'The parser pre-fills fields below; you review before saving.'}
+                </p>
+                <button type="button"
+                  onClick={handleAiDraft}
+                  disabled={aiBusy || !aiDescription.trim() || !practiceForm.l2_type}
+                  className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed">
+                  {aiBusy ? 'Drafting…' : 'Draft it'}
+                </button>
+              </div>
+              {aiError && (
+                <p className="mt-2 text-[11px] text-rose-700">{aiError}</p>
+              )}
+              {!aiError && !aiBusy && (aiHint.application_method || aiHint.dosage_unit) && (
+                <div className="mt-2 text-[11px] text-slate-600 space-y-0.5">
+                  {aiHint.application_method && (
+                    <p>→ Suggested <span className="font-medium">APPLICATION_METHOD</span>: <span className="font-mono">{aiHint.application_method}</span></p>
+                  )}
+                  {aiHint.dosage_unit && (
+                    <p>→ Suggested <span className="font-medium">DOSAGE_UNIT</span>: <span className="font-mono">{aiHint.dosage_unit}</span></p>
+                  )}
+                  <p className="text-slate-400">Pick these from the dropdowns below.</p>
+                </div>
+              )}
+              {labelClaimFlag && (
+                <div className="mt-2 rounded-lg border border-amber-300 bg-amber-50 p-2.5">
+                  <p className="text-xs text-amber-900 leading-relaxed">
+                    <span aria-hidden className="mr-1">⚠</span>
+                    {labelClaimFlag.message}
+                  </p>
+                  <label className="mt-1.5 flex items-center gap-1.5 text-[11px] text-amber-900 cursor-pointer">
+                    <input type="checkbox"
+                      checked={labelClaimReconfirmed}
+                      onChange={e => setLabelClaimReconfirmed(e.target.checked)}
+                      className="rounded border-amber-400"
+                    />
+                    I confirm {labelClaimFlag.typed_qty} {labelClaimFlag.typed_unit || labelClaimFlag.registered_unit} is correct (special case)
+                  </label>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* L0 / L1 / L2 cascade */}
           <div>
             <label className="block text-sm font-medium text-slate-700 mb-1.5">Type (L0)</label>
