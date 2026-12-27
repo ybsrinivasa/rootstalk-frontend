@@ -90,6 +90,7 @@ function labelFromId(s: string | null): string {
 // a glance across the main patterns.
 const CARD_SUMMARY_FIELDS = [
   'COMMON_NAME', 'TITLE', 'PLANTING_MATERIAL', 'ITK_NAME', 'MATURITY_INDEX',
+  'BRAND_NAME', 'MANUFACTURER', 'FORMULATION', 'AI_CONCENTRATION',
   'APPLICATION_METHOD',
   'DOSAGE', 'QUANTITY', 'DISTANCE', 'TEMPERATURE', 'TIME',
   'DEPTH_OF_SOWING', 'NO_OF_SEEDLINGS_PER_HILL', 'NO_OF_SEEDS_PER_HOLE',
@@ -205,7 +206,9 @@ export function TimelineDraftPanel({
   function draftToPrefillElementValues(d: DraftPractice): Record<string, string> {
     // Flatten the elements dict into the modal's elementValues shape
     // ({FIELD_NAME: cosh_ref | value}). Hints are NOT pre-filled
-    // (modal's dropdown shows blank; CM picks from live cascade).
+    // (modal's dropdown shows blank; CM picks from live cascade —
+    // see draftToPrefillElementHints for the ✨ chip displayed next
+    // to the blank dropdown).
     const ev: Record<string, string> = {}
     for (const [name, elem] of Object.entries(d.elements || {})) {
       if (!elem) continue
@@ -213,6 +216,20 @@ export function TimelineDraftPanel({
       else if (elem.value) ev[name] = elem.value
     }
     return ev
+  }
+
+  function draftToPrefillElementHints(d: DraftPractice): Record<string, string> {
+    // Collect hints for every element where Claude extracted a raw
+    // string but couldn't resolve to a cosh_ref / value (cascade
+    // fields; cosh_core fields where semantic match failed). Modal
+    // shows these next to the blank dropdown so CM knows what the
+    // AI saw.
+    const hints: Record<string, string> = {}
+    for (const [name, elem] of Object.entries(d.elements || {})) {
+      if (!elem) continue
+      if (elem.hint) hints[name] = elem.hint
+    }
+    return hints
   }
 
   function draftFrequencyDays(d: DraftPractice): number | null {
@@ -429,6 +446,7 @@ export function TimelineDraftPanel({
               l1: d.l1,
               l2: d.l2,
               elementValues: draftToPrefillElementValues(d),
+              elementHints: draftToPrefillElementHints(d),
               frequency_days: draftFrequencyDays(d),
             }}
             onClose={() => setEditingIdx(null)}

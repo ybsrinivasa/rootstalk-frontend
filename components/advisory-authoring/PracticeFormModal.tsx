@@ -253,12 +253,20 @@ interface Props {
    *  missing mandatory fields (e.g. FORMULATION + AI_CONCENTRATION
    *  for CHEMICAL_PESTICIDES, which the resolver doesn't fill in
    *  v2.0) and saves via the normal flow. Only applies in 'create'
-   *  mode; ignored in 'edit' mode where existingPractice wins. */
+   *  mode; ignored in 'edit' mode where existingPractice wins.
+   *
+   *  2026-12-27 v2.5 — `elementHints` carries raw strings the AI
+   *  extracted but couldn't resolve to a cosh_ref (typically cascade
+   *  fields FORMULATION / AI_CONCENTRATION / BRAND_NAME / MANUFACTURER
+   *  where resolution needs COMMON_NAME first). Rendered as a small
+   *  "✨ Suggested: WP" chip next to the blank dropdown so the CM
+   *  knows what the AI saw when picking. */
   prefill?: {
     l0: string
     l1: string
     l2: string
     elementValues: Record<string, string>
+    elementHints?: Record<string, string>
     frequency_days?: number | null
   }
   onClose: () => void
@@ -1138,6 +1146,15 @@ export function PracticeFormModal({
                 const isCnGated = field.name === 'COMMON_NAME'
                   && (practiceForm.l1_type === 'PESTICIDE' || practiceForm.l1_type === 'FERTILIZER')
                   && usedCommonNames !== undefined
+                // 2026-12-27 v2.5 — show AI suggestion chip for fields
+                // that have a prefill hint but no value yet. Common
+                // for cascade fields (FORMULATION / AI_CONCENTRATION /
+                // BRAND_NAME / MANUFACTURER) where the paragraph
+                // mentioned the value but the resolver couldn't walk
+                // the cascade without COMMON_NAME first. CM sees the
+                // extracted text next to the empty dropdown.
+                const aiHint = prefill?.elementHints?.[field.name]
+                const showAiHint = !!aiHint && !value
                 return (
                   <div key={field.name}>
                     <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -1146,6 +1163,11 @@ export function PracticeFormModal({
                       <span className="text-[10px] text-slate-400 font-normal">
                         {coshHint(field.source)}
                       </span>
+                      {showAiHint && (
+                        <span className="ml-2 text-[10px] text-indigo-600 font-normal">
+                          ✨ Suggested: <span className="font-medium">{aiHint}</span>
+                        </span>
+                      )}
                     </label>
                     {variant === 'select' ? (
                       <select value={value}
