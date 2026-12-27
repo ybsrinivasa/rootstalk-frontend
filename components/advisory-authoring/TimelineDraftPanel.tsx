@@ -30,7 +30,10 @@
 
 import { useEffect, useState } from 'react'
 import api from '@/lib/api'
-import { practiceEndpoints, type PipeContext } from '@/lib/advisory-pipe'
+import {
+  practiceEndpoints, relationEndpoints, cqEndpoints,
+  type PipeContext,
+} from '@/lib/advisory-pipe'
 import { PracticeFormModal } from './PracticeFormModal'
 
 interface ElementValue {
@@ -68,10 +71,37 @@ interface SkippedDuplicate {
   reason: string
 }
 
+// v3 (2026-12-27) — Relations + Conditional Questions
+interface DraftRelation {
+  relation_type: 'AND' | 'OR'
+  practice_indices: number[]  // 0-based into DraftResponse.drafts
+  expression: string | null
+}
+
+interface DraftCQBinding {
+  target: 'practice' | 'relation'
+  index: number  // into drafts[] or relations[] respectively
+  answer: 'YES' | 'NO'
+}
+
+interface DraftConditionalQuestion {
+  question_text: string
+  bindings: DraftCQBinding[]
+}
+
+interface UnparsedStructure {
+  kind: 'relation' | 'conditional_question'
+  detail: string
+  reason: string
+}
+
 interface DraftResponse {
   drafts: DraftPractice[]
   unparsed_segments: UnparsedSegment[]
   skipped_duplicates: SkippedDuplicate[]
+  relations: DraftRelation[]
+  conditional_questions: DraftConditionalQuestion[]
+  unparsed_structures: UnparsedStructure[]
 }
 
 interface Props {
@@ -132,10 +162,19 @@ export function TimelineDraftPanel({
   const [drafts, setDrafts] = useState<DraftPractice[]>([])
   const [unparsed, setUnparsed] = useState<UnparsedSegment[]>([])
   const [skipped, setSkipped] = useState<SkippedDuplicate[]>([])
+  // v3
+  const [relations, setRelations] = useState<DraftRelation[]>([])
+  const [cqs, setCqs] = useState<DraftConditionalQuestion[]>([])
+  const [unparsedStructures, setUnparsedStructures] = useState<UnparsedStructure[]>([])
   const [savingAll, setSavingAll] = useState(false)
   const [saveErrors, setSaveErrors] = useState<Record<number, string>>({})
   const [savedIndices, setSavedIndices] = useState<Set<number>>(new Set())
   const [editingIdx, setEditingIdx] = useState<number | null>(null)
+  // v3 — relation/CQ save-state + inline edit
+  const [relationErrors, setRelationErrors] = useState<Record<number, string>>({})
+  const [cqErrors, setCqErrors] = useState<Record<number, string>>({})
+  const [savedRelations, setSavedRelations] = useState<Set<number>>(new Set())
+  const [savedCqs, setSavedCqs] = useState<Set<number>>(new Set())
 
   useEffect(() => {
     api.get<{ enabled: boolean }>('/sa/ai-practice-draft/config')
@@ -148,8 +187,9 @@ export function TimelineDraftPanel({
   async function handleDraft() {
     if (!description.trim()) return
     setBusy(true); setError('')
-    setDrafts([]); setUnparsed([]); setSkipped([])
+    setDrafts([]); setUnparsed([]); setSkipped([]); setRelations([]); setCqs([]); setUnparsedStructures([])
     setSaveErrors({}); setSavedIndices(new Set())
+    setRelationErrors({}); setCqErrors({}); setSavedRelations(new Set()); setSavedCqs(new Set())
     try {
       const { data } = await api.post<DraftResponse>('/sa/ai-timeline-draft', {
         description: description.trim(),
@@ -160,6 +200,9 @@ export function TimelineDraftPanel({
       setDrafts(data.drafts || [])
       setUnparsed(data.unparsed_segments || [])
       setSkipped(data.skipped_duplicates || [])
+      setRelations(data.relations || [])
+      setCqs(data.conditional_questions || [])
+      setUnparsedStructures(data.unparsed_structures || [])
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: { message?: string } | string } } }
       const d = e?.response?.data?.detail
@@ -177,6 +220,53 @@ export function TimelineDraftPanel({
       delete next[idx]
       return next
     })
+    // When a draft is removed, any relation/CQ that referenced it becomes
+    // dangling. Drop those entirely — CM can re-draft or author manually.
+    setRelations(rs => rs.filter(r => !r.practice_indices.includes(idx)).map(r => ({
+      ...r,
+      practice_indices: r.practice_indices.map(i => (i > idx ? i - 1 : i)),
+    })))
+    setCqs(qs => qs.map(q => ({
+      ...q,
+      bindings: q.bindings
+        .filter(b => !(b.target === 'practice' && b.index === idx))
+        .map(b => b.target === 'practice' && b.index > idx ? { ...b, index: b.index - 1 } : b),
+    })).filter(q => q.bindings.length > 0))
+  }
+
+  function deleteRelation(rIdx: number) {
+    setRelations(rs => rs.filter((_, i) => i !== rIdx))
+    setRelationErrors(prev => {
+      const next = { ...prev }; delete next[rIdx]; return next
+    })
+    // Drop CQ bindings that pointed at this relation; shift indices for the rest.
+    setCqs(qs => qs.map(q => ({
+      ...q,
+      bindings: q.bindings
+        .filter(b => !(b.target === 'relation' && b.index === rIdx))
+        .map(b => b.target === 'relation' && b.index > rIdx ? { ...b, index: b.index - 1 } : b),
+    })).filter(q => q.bindings.length > 0))
+  }
+
+  function deleteCq(cIdx: number) {
+    setCqs(qs => qs.filter((_, i) => i !== cIdx))
+    setCqErrors(prev => {
+      const next = { ...prev }; delete next[cIdx]; return next
+    })
+  }
+
+  function updateCqText(cIdx: number, text: string) {
+    setCqs(qs => qs.map((q, i) => i === cIdx ? { ...q, question_text: text } : q))
+  }
+
+  function draftLabel(idx: number): string {
+    const d = drafts[idx]
+    if (!d) return `#${idx + 1}`
+    const primary = d.elements['COMMON_NAME']?.value
+      || d.elements['TITLE']?.value
+      || d.elements['PLANTING_MATERIAL']?.value
+      || d.elements['ITK_NAME']?.value
+    return primary || labelFromId(d.l2)
   }
 
   function draftToCreateBody(d: DraftPractice) {
@@ -260,27 +350,145 @@ export function TimelineDraftPanel({
   }
 
   async function saveAll() {
-    const endpoint = practiceEndpoints(pipe).create(timelineId)
+    // v3 four-wave orchestration:
+    //   wave 1 — practices   (sequential — preserves display_order + collects practice_id per draft index)
+    //   wave 2 — relations   (depends on wave 1; builds parts[][][]  from mapped practice_ids)
+    //   wave 3 — CQs         (independent create — collects question_id per CQ index)
+    //   wave 4 — bindings    (depends on waves 1 + 2 + 3)
+    //
+    // Any wave can partially fail; subsequent waves skip steps that
+    // reference the failed parent. CM retries via per-card error chip.
+
+    const practiceEP = practiceEndpoints(pipe).create(timelineId)
+    const relationEP = relationEndpoints(pipe).create(timelineId)
+    const cqEP = cqEndpoints(pipe).create(timelineId)
+
     setSavingAll(true)
-    setSaveErrors({})
-    const newErrors: Record<number, string> = {}
-    const newlySaved = new Set(savedIndices)
+    setSaveErrors({}); setRelationErrors({}); setCqErrors({})
+
+    // Wave 1 — practices
+    const practiceErrors: Record<number, string> = {}
+    const draftIdxToPracticeId: Record<number, string> = {}
+    const newlySavedPractices = new Set(savedIndices)
     for (let i = 0; i < drafts.length; i++) {
-      if (newlySaved.has(i)) continue
+      if (newlySavedPractices.has(i)) continue
       try {
-        await api.post(endpoint, draftToCreateBody(drafts[i]))
-        newlySaved.add(i)
+        const { data } = await api.post<{ id: string }>(practiceEP, draftToCreateBody(drafts[i]))
+        newlySavedPractices.add(i)
+        if (data?.id) draftIdxToPracticeId[i] = data.id
       } catch (err: unknown) {
         const e = err as { response?: { data?: { detail?: { message?: string } | string } } }
         const d = e?.response?.data?.detail
-        newErrors[i] = (typeof d === 'string' ? d : d?.message) || 'Save failed'
+        practiceErrors[i] = (typeof d === 'string' ? d : d?.message) || 'Save failed'
       }
     }
-    setSavedIndices(newlySaved)
-    setSaveErrors(newErrors)
+    setSavedIndices(newlySavedPractices)
+    setSaveErrors(practiceErrors)
+
+    // Wave 2 — relations (only if all referenced practices saved)
+    const relErrors: Record<number, string> = {}
+    const relIdxToRelationId: Record<number, string> = {}
+    const newlySavedRels = new Set(savedRelations)
+    for (let r = 0; r < relations.length; r++) {
+      if (newlySavedRels.has(r)) continue
+      const rel = relations[r]
+      const practiceIds = rel.practice_indices.map(i => draftIdxToPracticeId[i])
+      if (practiceIds.some(pid => !pid)) {
+        relErrors[r] = 'A referenced practice did not save'
+        continue
+      }
+      const parts = rel.relation_type === 'AND'
+        ? [[practiceIds]]                      // AND of N: [[[p1, p2, …, pN]]]
+        : [practiceIds.map(pid => [pid])]      // OR of N:  [[[p1], [p2], …, [pN]]]
+      try {
+        const { data } = await api.post<{ id: string }>(relationEP, {
+          relation_type: rel.relation_type,
+          expression: rel.expression || null,
+          parts,
+        })
+        newlySavedRels.add(r)
+        if (data?.id) relIdxToRelationId[r] = data.id
+      } catch (err: unknown) {
+        const e = err as { response?: { data?: { detail?: { message?: string } | string } } }
+        const d = e?.response?.data?.detail
+        relErrors[r] = (typeof d === 'string' ? d : d?.message) || 'Relation save failed'
+      }
+    }
+    setSavedRelations(newlySavedRels)
+    setRelationErrors(relErrors)
+
+    // Wave 3 — CQ questions (independent)
+    const cqErr: Record<number, string> = {}
+    const cqIdxToId: Record<number, string> = {}
+    const newlySavedCqs = new Set(savedCqs)
+    for (let c = 0; c < cqs.length; c++) {
+      if (newlySavedCqs.has(c)) continue
+      const q = cqs[c]
+      try {
+        const { data } = await api.post<{ id: string }>(cqEP, {
+          question_text: q.question_text,
+          display_order: c,
+        })
+        newlySavedCqs.add(c)
+        if (data?.id) cqIdxToId[c] = data.id
+      } catch (err: unknown) {
+        const e = err as { response?: { data?: { detail?: { message?: string } | string } } }
+        const d = e?.response?.data?.detail
+        cqErr[c] = (typeof d === 'string' ? d : d?.message) || 'Question save failed'
+      }
+    }
+    setSavedCqs(newlySavedCqs)
+
+    // Wave 4 — CQ bindings (depends on practice/relation ids from waves 1-2)
+    for (let c = 0; c < cqs.length; c++) {
+      const questionId = cqIdxToId[c]
+      if (!questionId) continue  // CQ itself failed
+      const q = cqs[c]
+      for (const b of q.bindings) {
+        if (b.target === 'practice') {
+          const pid = draftIdxToPracticeId[b.index]
+          if (!pid) {
+            cqErr[c] = cqErr[c] || 'A referenced practice did not save'
+            continue
+          }
+          try {
+            await api.post(cqEndpoints(pipe).bindPractice(pid), {
+              practice_id: pid, question_id: questionId, answer: b.answer,
+            })
+          } catch (err: unknown) {
+            const e = err as { response?: { data?: { detail?: { message?: string } | string } } }
+            const d = e?.response?.data?.detail
+            cqErr[c] = (typeof d === 'string' ? d : d?.message) || 'Binding failed'
+          }
+        } else {
+          const rid = relIdxToRelationId[b.index]
+          if (!rid) {
+            cqErr[c] = cqErr[c] || 'A referenced relation did not save'
+            continue
+          }
+          try {
+            // Backend route accepts PracticeConditionalCreate; practice_id
+            // is ignored for the relation endpoint (resource in URL).
+            await api.post(cqEndpoints(pipe).bindRelation(rid), {
+              practice_id: 'ignored', question_id: questionId, answer: b.answer,
+            })
+          } catch (err: unknown) {
+            const e = err as { response?: { data?: { detail?: { message?: string } | string } } }
+            const d = e?.response?.data?.detail
+            cqErr[c] = (typeof d === 'string' ? d : d?.message) || 'Binding failed'
+          }
+        }
+      }
+    }
+    setCqErrors(cqErr)
     setSavingAll(false)
-    if (newlySaved.size === drafts.length && Object.keys(newErrors).length === 0) {
-      setDrafts([]); setUnparsed([]); setSkipped([]); setDescription('')
+
+    const allPracticesSaved = newlySavedPractices.size === drafts.length
+    const noPracticeErr = Object.keys(practiceErrors).length === 0
+    const noRelErr = Object.keys(relErrors).length === 0
+    const noCqErr = Object.keys(cqErr).length === 0
+    if (allPracticesSaved && noPracticeErr && noRelErr && noCqErr) {
+      setDrafts([]); setUnparsed([]); setSkipped([]); setRelations([]); setCqs([]); setUnparsedStructures([]); setDescription('')
       setExpanded(false)
     }
     onSaveComplete()
@@ -299,6 +507,24 @@ export function TimelineDraftPanel({
   }
 
   const unsavedCount = drafts.length - savedIndices.size
+  const unsavedRelations = relations.length - savedRelations.size
+  const unsavedCqs = cqs.length - savedCqs.size
+
+  // Per-draft-index — which relations / CQs attach, for inline badge render
+  function relationsForDraft(idx: number): { rIdx: number; rel: DraftRelation }[] {
+    return relations
+      .map((rel, rIdx) => ({ rIdx, rel }))
+      .filter(x => x.rel.practice_indices.includes(idx))
+  }
+  function cqsForDraft(idx: number): { cIdx: number; cq: DraftConditionalQuestion; answer: 'YES' | 'NO' }[] {
+    const out: { cIdx: number; cq: DraftConditionalQuestion; answer: 'YES' | 'NO' }[] = []
+    cqs.forEach((cq, cIdx) => {
+      for (const b of cq.bindings) {
+        if (b.target === 'practice' && b.index === idx) out.push({ cIdx, cq, answer: b.answer })
+      }
+    })
+    return out
+  }
   return (
     <div className="mt-2 rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 space-y-3">
       <div className="flex items-start justify-between gap-2">
@@ -353,6 +579,8 @@ export function TimelineDraftPanel({
               if (disp) chips.push({ label: labelFromId(fieldName), display: disp })
             }
             const instructions = d.elements['INSTRUCTIONS']?.value
+            const inRels = relationsForDraft(idx)
+            const inCqs = cqsForDraft(idx)
             return (
               <div key={idx}
                 className={`rounded-lg border p-2.5 text-xs ${
@@ -369,6 +597,24 @@ export function TimelineDraftPanel({
                       {isSaved && (
                         <span className="text-[10px] font-semibold text-emerald-700">✓ Saved</span>
                       )}
+                      {inRels.map(({ rIdx, rel }) => {
+                        const partners = rel.practice_indices
+                          .filter(i => i !== idx)
+                          .map(i => draftLabel(i))
+                          .join(' + ')
+                        return (
+                          <span key={`r${rIdx}`}
+                            className="text-[10px] font-medium text-violet-700 bg-violet-50 border border-violet-200 rounded px-1.5 py-0.5">
+                            ↳ {rel.relation_type} with {partners}
+                          </span>
+                        )
+                      })}
+                      {inCqs.map(({ cIdx, cq, answer }) => (
+                        <span key={`q${cIdx}`}
+                          className="text-[10px] font-medium text-amber-700 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5">
+                          ↳ If {answer}: &ldquo;{cq.question_text}&rdquo;
+                        </span>
+                      ))}
                     </div>
                     <div className="mt-1 text-slate-700 flex flex-wrap gap-x-3 gap-y-0.5">
                       {chips.map((c, i) => (
@@ -451,15 +697,125 @@ export function TimelineDraftPanel({
         </div>
       )}
 
+      {/* v3 — proposed Relations + CQs preview */}
+      {(relations.length > 0 || cqs.length > 0) && (
+        <div className="space-y-1.5 pt-2 border-t border-indigo-100">
+          <p className="text-[10px] font-semibold text-violet-700 uppercase tracking-wide">
+            Relations &amp; Conditional Questions proposed:
+          </p>
+          {relations.map((rel, rIdx) => {
+            const partLabels = rel.practice_indices.map(i => draftLabel(i))
+            const joiner = rel.relation_type === 'AND' ? ' + ' : ' or '
+            const err = relationErrors[rIdx]
+            const saved = savedRelations.has(rIdx)
+            return (
+              <div key={`rel-${rIdx}`}
+                className={`rounded border p-2 text-[11px] flex items-start justify-between gap-2 ${
+                  saved ? 'border-emerald-200 bg-emerald-50/60'
+                    : err ? 'border-rose-200 bg-rose-50/40'
+                      : 'border-violet-200 bg-violet-50/40'
+                }`}>
+                <div className="min-w-0">
+                  <span className="font-semibold text-violet-800 mr-1">{rel.relation_type}:</span>
+                  <span className="text-slate-700">{partLabels.join(joiner)}</span>
+                  {rel.expression && (
+                    <p className="text-[10px] text-slate-400 italic mt-0.5">&ldquo;{rel.expression}&rdquo;</p>
+                  )}
+                  {err && <p className="text-[10px] text-rose-700 mt-0.5">⚠ {err}</p>}
+                  {saved && <p className="text-[10px] text-emerald-700 mt-0.5">✓ Saved</p>}
+                </div>
+                {!saved && (
+                  <button type="button" onClick={() => deleteRelation(rIdx)}
+                    disabled={savingAll}
+                    className="shrink-0 text-slate-400 hover:text-rose-600 text-sm font-bold px-1 disabled:opacity-40"
+                    aria-label="Delete relation">×</button>
+                )}
+              </div>
+            )
+          })}
+          {cqs.map((cq, cIdx) => {
+            const err = cqErrors[cIdx]
+            const saved = savedCqs.has(cIdx)
+            return (
+              <div key={`cq-${cIdx}`}
+                className={`rounded border p-2 text-[11px] ${
+                  saved ? 'border-emerald-200 bg-emerald-50/60'
+                    : err ? 'border-rose-200 bg-rose-50/40'
+                      : 'border-amber-200 bg-amber-50/40'
+                }`}>
+                <div className="flex items-start justify-between gap-2">
+                  <input
+                    type="text"
+                    value={cq.question_text}
+                    onChange={e => updateCqText(cIdx, e.target.value)}
+                    disabled={savingAll || saved}
+                    className="flex-1 min-w-0 bg-transparent border-0 border-b border-amber-300 focus:outline-none focus:border-amber-600 text-amber-900 font-medium px-0.5 py-0.5 text-[11px] disabled:opacity-60"
+                  />
+                  {!saved && (
+                    <button type="button" onClick={() => deleteCq(cIdx)}
+                      disabled={savingAll}
+                      className="shrink-0 text-slate-400 hover:text-rose-600 text-sm font-bold px-1 disabled:opacity-40"
+                      aria-label="Delete question">×</button>
+                  )}
+                </div>
+                <div className="mt-1 space-y-0.5">
+                  {cq.bindings.map((b, bIdx) => {
+                    const label = b.target === 'practice'
+                      ? draftLabel(b.index)
+                      : (() => {
+                        const rel = relations[b.index]
+                        if (!rel) return `Relation #${b.index + 1}`
+                        return `${rel.relation_type} group`
+                      })()
+                    return (
+                      <p key={bIdx} className="text-[10px] text-slate-600">
+                        <span className="font-semibold text-amber-700">{b.answer}:</span>{' '}
+                        {label}
+                      </p>
+                    )
+                  })}
+                </div>
+                {err && <p className="text-[10px] text-rose-700 mt-0.5">⚠ {err}</p>}
+                {saved && <p className="text-[10px] text-emerald-700 mt-0.5">✓ Saved</p>}
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      {/* v3 — unparsed structures (relations/CQs Claude emitted but orchestrator rejected) */}
+      {unparsedStructures.length > 0 && (
+        <div className="space-y-1.5 pt-2 border-t border-indigo-100">
+          <p className="text-[10px] font-semibold text-slate-500 uppercase tracking-wide">
+            Structures not applied — add manually if needed:
+          </p>
+          {unparsedStructures.map((u, i) => (
+            <div key={i} className="rounded border border-slate-200 bg-slate-50 p-2 text-[11px]">
+              <p className="text-slate-700">
+                <span className="font-semibold uppercase text-[10px] mr-1">{u.kind === 'relation' ? 'Relation' : 'Question'}:</span>
+                {u.detail}
+              </p>
+              <p className="text-slate-400 mt-0.5">{u.reason}</p>
+            </div>
+          ))}
+        </div>
+      )}
+
       {drafts.length > 0 && (
         <div className="pt-2 border-t border-indigo-100 flex justify-end">
           <button type="button"
             onClick={saveAll}
-            disabled={savingAll || unsavedCount === 0}
+            disabled={savingAll || (unsavedCount === 0 && unsavedRelations === 0 && unsavedCqs === 0)}
             className="px-4 py-2 rounded-lg text-sm font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-40">
             {savingAll ? 'Saving…'
-              : unsavedCount === 0 ? 'All saved'
-                : `Save ${unsavedCount} practice${unsavedCount === 1 ? '' : 's'}`}
+              : (unsavedCount === 0 && unsavedRelations === 0 && unsavedCqs === 0) ? 'All saved'
+                : (() => {
+                  const bits: string[] = []
+                  if (unsavedCount > 0) bits.push(`${unsavedCount} practice${unsavedCount === 1 ? '' : 's'}`)
+                  if (unsavedRelations > 0) bits.push(`${unsavedRelations} relation${unsavedRelations === 1 ? '' : 's'}`)
+                  if (unsavedCqs > 0) bits.push(`${unsavedCqs} question${unsavedCqs === 1 ? '' : 's'}`)
+                  return `Save ${bits.join(' · ')}`
+                })()}
           </button>
         </div>
       )}
