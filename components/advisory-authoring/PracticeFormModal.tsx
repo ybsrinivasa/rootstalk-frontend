@@ -19,7 +19,7 @@
 // 39H / 39I-a) — the prop shape and URL plumbing are the only
 // material changes.
 
-import { useEffect, useState, FormEvent } from 'react'
+import { useEffect, useRef, useState, FormEvent } from 'react'
 import api from '@/lib/api'
 import { extractErrorMessage } from '@/lib/errors'
 import { practiceEndpoints, type PipeContext } from '@/lib/advisory-pipe'
@@ -449,8 +449,23 @@ export function PracticeFormModal({
   }
 
   // Reset / seed form when modal opens.
+  // 2026-12-27 — Use a ref to track whether we've already initialized
+  // for the current open-session. Prevents a race where the taxonomy
+  // GET resolves AFTER the L2 spec GET has already populated, causing
+  // this effect to re-fire (deps include `taxonomy.length`), clear
+  // the just-loaded l2Spec, and leave the modal with no elements
+  // rendered (the L2 spec fetch doesn't re-fire because l2_type
+  // didn't change from the same-value setState). Symptom seen 2026-
+  // 12-27: Edit-a-draft on CHEMICAL_FERTILIZERS_NPK_DOSAGES opened
+  // intermittently with element section empty.
+  const initializedForOpenRef = useRef(false)
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      initializedForOpenRef.current = false
+      return
+    }
+    if (initializedForOpenRef.current) return
+    initializedForOpenRef.current = true
     if (mode === 'edit' && existingPractice) {
       setPracticeForm({
         l0_type: existingPractice.l0_type,
