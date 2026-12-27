@@ -542,6 +542,35 @@ export function PracticeFormModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, prefill, l2Spec.length, mode])
 
+  // 2026-12-27 v2.5 — Cascade-field hint auto-resolution. When cascade
+  // options (FORMULATION / AI_CONCENTRATION / BRAND_NAME / MANUFACTURER
+  // etc.) load AFTER prefill seeding, try to match the AI's raw hint
+  // against the newly-loaded options. If exactly one option matches,
+  // auto-select — saves CM the extra click when the AI extracted an
+  // unambiguous value (e.g. "WP" → "Wettable Powder (WP)"; "50" → "50").
+  // Watches optionsByField so it fires each time a new cascade loads
+  // (cascade options depend on COMMON_NAME / BRAND_NAME which resolve
+  // asynchronously after modal open). Match strategy (via matchOption,
+  // defined above): exact case-insensitive first; then bidirectional
+  // contains; require exactly one match (conservative).
+  useEffect(() => {
+    if (!open || !prefill?.elementHints || mode === 'edit' || l2Spec.length === 0) return
+    const hints = prefill.elementHints
+    const nextFills: Record<string, string> = {}
+    for (const [name, hint] of Object.entries(hints)) {
+      if (!hint) continue
+      if (elementValues[name]) continue  // already filled (user picked or seeded)
+      const opts = optionsByField[name]
+      if (!opts || opts.length === 0) continue
+      const matched = matchOption(opts, hint)
+      if (matched) nextFills[name] = matched
+    }
+    if (Object.keys(nextFills).length > 0) {
+      setElementValues(prev => ({ ...prev, ...nextFills }))
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, prefill, l2Spec.length, mode, optionsByField])
+
   const currentL0 = taxonomy.find(l0 => l0.id === practiceForm.l0_type)
   const currentL1 = currentL0?.l1.find(l1 => l1.id === practiceForm.l1_type)
 
