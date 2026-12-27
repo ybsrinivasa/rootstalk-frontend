@@ -270,7 +270,7 @@ interface Props {
     frequency_days?: number | null
   }
   onClose: () => void
-  onSaved: () => void
+  onSaved: (createdId?: string) => void
 }
 
 export function PracticeFormModal({
@@ -909,6 +909,7 @@ export function PracticeFormModal({
     }
 
     try {
+      let createdId: string | undefined
       if (mode === 'edit' && existingPractice) {
         // PATCH when the caller supplied endpointOverride (Package
         // Library uses partial-update semantics); PUT for pipe-derived
@@ -919,9 +920,10 @@ export function PracticeFormModal({
           await api.put(endpoints.update(existingPractice.id), body)
         }
       } else {
-        await api.post(endpoints.create(), body)
+        const { data } = await api.post<{ id: string }>(endpoints.create(), body)
+        createdId = data?.id
       }
-      onSaved()
+      onSaved(createdId)
       onClose()
     } catch (err: unknown) {
       // 2026-06-30 — For L2-element validation errors, expand the

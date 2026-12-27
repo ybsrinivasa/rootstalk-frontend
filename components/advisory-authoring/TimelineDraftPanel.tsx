@@ -169,6 +169,10 @@ export function TimelineDraftPanel({
   const [savingAll, setSavingAll] = useState(false)
   const [saveErrors, setSaveErrors] = useState<Record<number, string>>({})
   const [savedIndices, setSavedIndices] = useState<Set<number>>(new Set())
+  // v3 2026-12-27 — preserve created practice_id per draft index so
+  // Save-all's relation wave can reference drafts that were individually
+  // saved via Edit→Save (not just Save-all's own wave 1 output).
+  const [savedPracticeIds, setSavedPracticeIds] = useState<Record<number, string>>({})
   const [editingIdx, setEditingIdx] = useState<number | null>(null)
   // v3 — relation/CQ save-state + inline edit
   const [relationErrors, setRelationErrors] = useState<Record<number, string>>({})
@@ -188,7 +192,7 @@ export function TimelineDraftPanel({
     if (!description.trim()) return
     setBusy(true); setError('')
     setDrafts([]); setUnparsed([]); setSkipped([]); setRelations([]); setCqs([]); setUnparsedStructures([])
-    setSaveErrors({}); setSavedIndices(new Set())
+    setSaveErrors({}); setSavedIndices(new Set()); setSavedPracticeIds({})
     setRelationErrors({}); setCqErrors({}); setSavedRelations(new Set()); setSavedCqs(new Set())
     try {
       const { data } = await api.post<DraftResponse>('/sa/ai-timeline-draft', {
@@ -399,9 +403,11 @@ export function TimelineDraftPanel({
     setSavingAll(true)
     setSaveErrors({}); setRelationErrors({}); setCqErrors({})
 
-    // Wave 1 — practices
+    // Wave 1 — practices. Seed the id-map with anything already saved
+    // via individual Edit→Save (so wave 2 can still build the relation
+    // for a fully-individual save workflow).
     const practiceErrors: Record<number, string> = {}
-    const draftIdxToPracticeId: Record<number, string> = {}
+    const draftIdxToPracticeId: Record<number, string> = { ...savedPracticeIds }
     const newlySavedPractices = new Set(savedIndices)
     for (let i = 0; i < drafts.length; i++) {
       if (newlySavedPractices.has(i)) continue
@@ -416,6 +422,7 @@ export function TimelineDraftPanel({
       }
     }
     setSavedIndices(newlySavedPractices)
+    setSavedPracticeIds(draftIdxToPracticeId)
     setSaveErrors(practiceErrors)
 
     // Wave 2 — relations (only if all referenced practices saved)
@@ -872,11 +879,14 @@ export function TimelineDraftPanel({
               frequency_days: draftFrequencyDays(d),
             }}
             onClose={() => setEditingIdx(null)}
-            onSaved={() => {
+            onSaved={(createdId) => {
               const idx = editingIdx
               setEditingIdx(null)
               if (idx !== null) {
                 setSavedIndices(prev => new Set(prev).add(idx))
+                if (createdId) {
+                  setSavedPracticeIds(prev => ({ ...prev, [idx]: createdId }))
+                }
               }
               onSaveComplete()
             }}
