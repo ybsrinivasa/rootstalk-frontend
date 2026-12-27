@@ -56,10 +56,13 @@ interface Props {
    *  Global page use this to keep a `cqsByTimeline` map for downstream
    *  features (publish gates, dangling-CQ checks). */
   onCQsChange?: (timelineId: string, cqs: CQOut[]) => void
+  /** Bump to force a re-fetch from the parent (e.g. after the AI
+   *  drafter persisted CQs this section didn't POST itself). 2026-12-27. */
+  reloadKey?: number
 }
 
 export function CQsSection({
-  timelineId, timelineName, practices, relations, pipe, onCQsChange,
+  timelineId, timelineName, practices, relations, pipe, onCQsChange, reloadKey,
 }: Props) {
   const endpoints = cqEndpoints(pipe)
 
@@ -87,7 +90,7 @@ export function CQsSection({
     }
   }
 
-  useEffect(() => { loadCQs() }, [timelineId])
+  useEffect(() => { loadCQs() }, [timelineId, reloadKey])
 
   // ── Helpers ──────────────────────────────────────────────────────────
 

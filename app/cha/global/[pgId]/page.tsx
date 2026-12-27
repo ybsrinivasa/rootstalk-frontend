@@ -127,6 +127,10 @@ export default function GlobalPGDetailPage() {
   // are valid YES/NO targets); we keep it via the callback.
   const [relationsByTimeline, setRelationsByTimeline] = useState<Record<string, RelationOut[]>>({})
   const [cqsByTimeline, setCqsByTimeline] = useState<Record<string, CQOut[]>>({})
+  // 2026-12-27 — bump to force RelationsSection + CQsSection to re-fetch
+  // after the AI drafter's Save-all persists relations/CQs those sections
+  // didn't POST themselves.
+  const [reloadNonce, setReloadNonce] = useState(0)
 
   // Batch 39P-d (2026-05-16) — publish lifecycle.
   const [showPublishModal, setShowPublishModal] = useState(false)
@@ -653,7 +657,10 @@ export default function GlobalPGDetailPage() {
                             cropCoshId={null}
                             pipe={{ pipe: 'PG_GLOBAL', parentId: pgId }}
                             startCollapsed={(practiceMap[tl.id] || []).length > 0}
-                            onSaveComplete={() => loadPractices(tl.id)}
+                            onSaveComplete={() => {
+                              loadPractices(tl.id)
+                              setReloadNonce(n => n + 1)
+                            }}
                           />
                         )}
                       </div>
@@ -671,6 +678,7 @@ export default function GlobalPGDetailPage() {
                             timelineName={tl.name}
                             practices={practiceMap[tl.id] || []}
                             pipe={{ pipe: 'PG_GLOBAL', parentId: pgId }}
+                            reloadKey={reloadNonce}
                             onRelationsChange={(tid, rels) =>
                               setRelationsByTimeline(m => ({ ...m, [tid]: rels }))
                             }
@@ -681,6 +689,7 @@ export default function GlobalPGDetailPage() {
                             practices={practiceMap[tl.id] || []}
                             relations={relationsByTimeline[tl.id] || []}
                             pipe={{ pipe: 'PG_GLOBAL', parentId: pgId }}
+                            reloadKey={reloadNonce}
                             onCQsChange={(tid, list) =>
                               setCqsByTimeline(m => ({ ...m, [tid]: list }))
                             }

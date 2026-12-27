@@ -247,6 +247,10 @@ export default function GlobalPackageDetailPage() {
   // mirror map populated via onCQsChange so the publish-readiness
   // gate + dangling-CQ checks can read it without a parallel fetch.
   const [cqsByTimeline, setCqsByTimeline] = useState<Record<string, CQOut[]>>({})
+  // 2026-12-27 — bump to force RelationsSection + CQsSection to re-fetch
+  // after the AI drafter's Save-all persists relations/CQs those sections
+  // didn't POST themselves.
+  const [reloadNonce, setReloadNonce] = useState(0)
 
   const [showAddTL, setShowAddTL] = useState(false)
   const [addingTL, setAddingTL] = useState(false)
@@ -1114,7 +1118,10 @@ export default function GlobalPackageDetailPage() {
                         cropCoshId={pkg?.crop_cosh_id || null}
                         pipe={{ pipe: 'CCA_GLOBAL', parentId: id }}
                         startCollapsed={(practiceMap[tl.id] || []).length > 0}
-                        onSaveComplete={() => loadPractices(tl.id)}
+                        onSaveComplete={() => {
+                          loadPractices(tl.id)
+                          setReloadNonce(n => n + 1)
+                        }}
                       />
 
 
@@ -1128,6 +1135,7 @@ export default function GlobalPackageDetailPage() {
                         timelineName={tl.name}
                         practices={practiceMap[tl.id] || []}
                         pipe={{ pipe: 'CCA_GLOBAL', parentId: id }}
+                        reloadKey={reloadNonce}
                         onRelationsChange={(tid, rels) =>
                           setRelationsByTimeline(m => ({ ...m, [tid]: rels }))
                         }
@@ -1143,6 +1151,7 @@ export default function GlobalPackageDetailPage() {
                         practices={practiceMap[tl.id] || []}
                         relations={relationsByTimeline[tl.id] || []}
                         pipe={{ pipe: 'CCA_GLOBAL', parentId: id }}
+                        reloadKey={reloadNonce}
                         onCQsChange={(tid, list) =>
                           setCqsByTimeline(m => ({ ...m, [tid]: list }))
                         }
