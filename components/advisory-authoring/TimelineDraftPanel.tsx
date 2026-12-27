@@ -1,48 +1,50 @@
 'use client'
 
-// TimelineDraftPanel (v2, 2026-12-26) — "Describe the whole timeline
+// TimelineDraftPanel (v2.5, 2026-12-27) — "Describe the whole timeline
 // in words" surface that mounts above the "+ Add Practice" button on
 // each Timeline section (SA Portal Global Package Library +
 // Global CHA Library).
 //
+// v2.5 shift from v2.0: DraftPractice now carries a per-L2 `elements`
+// dict keyed by actual element field names (COMMON_NAME, DOSAGE,
+// TEMPERATURE, DISTANCE, DEPTH_OF_SOWING, …) rather than the old flat
+// chemical/dose/method shape. Lets v2.5 handle all 70 L2s, not just
+// the ~20 input-pesticide-shaped ones.
+//
 // Flow:
 //   1. CM types a paragraph describing N practices in this timeline
 //      window.
-//   2. POST /sa/ai-timeline-draft → backend returns N draft
-//      practices + any unparsed segments.
+//   2. POST /sa/ai-timeline-draft → backend returns N draft practices
+//      (each with an elements dict) + any unparsed segments.
 //   3. Compact draft cards render below the textarea. CM reviews.
-//   4. [Delete] removes one draft. [Save all N practices] sequentially
-//      POSTs to the pipe's create-practice endpoint.
-//   5. On empty timeline this panel sits prominently above
-//      "+ Add Practice". On populated timeline it collapses to a
-//      "+ Add more practices from a description" bar (expand on tap).
+//   4. [Edit] opens PracticeFormModal pre-populated from the elements
+//      dict; CM fills missing mandatory fields (cascade dropdowns
+//      like BRAND_NAME, FORMULATION-from-cascade), saves via modal.
+//   5. [Delete] removes one draft from local state.
+//   6. [Save all] sequentially POSTs to the pipe's create endpoint
+//      using the elements dict directly (works for L2s where every
+//      mandatory field is resolved).
 //
-// Companion to v1 (the single-practice ✨ textarea inside
-// PracticeFormModal itself — stays as the fallback for "add one more
-// practice to an existing timeline later" flow).
+// Companion to v1 (single-practice ✨ textarea inside PracticeFormModal
+// itself — stays as the fallback for "add one more" flow).
 
 import { useEffect, useState } from 'react'
 import api from '@/lib/api'
 import { practiceEndpoints, type PipeContext } from '@/lib/advisory-pipe'
 import { PracticeFormModal } from './PracticeFormModal'
 
+interface ElementValue {
+  cosh_ref?: string | null
+  value?: string | null
+  raw?: string | null
+  hint?: string | null
+}
+
 interface DraftPractice {
   l0: string
-  l1: string | null
-  l2: string | null
-  common_name_cosh_id: string | null
-  application_method_cosh_id: string | null
-  dosage_unit_cosh_id: string | null
-  dosage_qty: string | null
-  frequency_days: number | null
-  instructions: string | null
-  title: string | null
-  common_name_hint: string | null
-  application_method_hint: string | null
-  dosage_unit_hint: string | null
-  brand_hint: string | null
-  manufacturer_hint: string | null
-  confidence_note: string | null
+  l1: string
+  l2: string
+  elements: Record<string, ElementValue>
   label_claim_flag: {
     chemical_name: string
     registered_qty: string
@@ -51,6 +53,7 @@ interface DraftPractice {
     typed_unit: string | null
     message: string
   } | null
+  confidence_note: string | null
   source_segment: string | null
 }
 
@@ -67,18 +70,12 @@ interface DraftResponse {
 interface Props {
   timelineId: string
   cropCoshId: string | null
+  cropMeasure?: 'AREA_WISE' | 'PLANT_WISE' | null
   pipe: PipeContext
-  /** When true, the panel collapses to a slim "+ Add more via
-   *  description" bar; the input only appears on expand. Set from
-   *  the parent based on whether this timeline already has practices. */
   startCollapsed: boolean
-  /** Fired after a successful Save-all so the parent can reload the
-   *  timeline's practice list. */
   onSaveComplete: () => void
 }
 
-// Humanise an L2 id ("CHEMICAL_PESTICIDES" → "Chemical Pesticides")
-// for display on the draft card.
 function labelFromId(s: string | null): string {
   if (!s) return '—'
   return s
@@ -87,8 +84,30 @@ function labelFromId(s: string | null): string {
     .join(' ')
 }
 
+// Which element names are "headline-worthy" for the compact draft card
+// summary (shown next to the L2 badge). Order matters — first match
+// wins; cap display at ~3 chips. Covers the fields CMs care about at
+// a glance across the main patterns.
+const CARD_SUMMARY_FIELDS = [
+  'COMMON_NAME', 'TITLE', 'PLANTING_MATERIAL', 'ITK_NAME', 'MATURITY_INDEX',
+  'APPLICATION_METHOD',
+  'DOSAGE', 'QUANTITY', 'DISTANCE', 'TEMPERATURE', 'TIME',
+  'DEPTH_OF_SOWING', 'NO_OF_SEEDLINGS_PER_HILL', 'NO_OF_SEEDS_PER_HOLE',
+  'NUMBER_OF_PLANTS', 'IRRIGATION_DURATION',
+  'BED_WIDTH', 'PIT_LENGTH',
+  'FERTIGATION_INTERVAL', 'IRRIGATION_INTERVAL', 'REPEAT_INTERVAL',
+]
+
+function elementDisplay(ev: ElementValue | undefined): string | null {
+  if (!ev) return null
+  if (ev.cosh_ref) return '✓'  // resolved — don't dump UUID; label resolved by dropdown
+  if (ev.value) return ev.value
+  if (ev.hint) return ev.hint
+  return null
+}
+
 export function TimelineDraftPanel({
-  timelineId, cropCoshId, pipe, startCollapsed, onSaveComplete,
+  timelineId, cropCoshId, cropMeasure, pipe, startCollapsed, onSaveComplete,
 }: Props) {
   const [aiEnabled, setAiEnabled] = useState(false)
   const [expanded, setExpanded] = useState(!startCollapsed)
@@ -100,11 +119,8 @@ export function TimelineDraftPanel({
   const [savingAll, setSavingAll] = useState(false)
   const [saveErrors, setSaveErrors] = useState<Record<number, string>>({})
   const [savedIndices, setSavedIndices] = useState<Set<number>>(new Set())
-  // Index of the draft currently open in the Edit-a-draft modal (null = closed).
   const [editingIdx, setEditingIdx] = useState<number | null>(null)
 
-  // Fetch the shared config flag once (gates render — same flag
-  // powers v1's ✨ textarea on PracticeFormModal too).
   useEffect(() => {
     api.get<{ enabled: boolean }>('/sa/ai-practice-draft/config')
       .then(r => setAiEnabled(!!r.data?.enabled))
@@ -115,17 +131,15 @@ export function TimelineDraftPanel({
 
   async function handleDraft() {
     if (!description.trim()) return
-    setBusy(true)
-    setError('')
-    setDrafts([])
-    setUnparsed([])
-    setSaveErrors({})
-    setSavedIndices(new Set())
+    setBusy(true); setError('')
+    setDrafts([]); setUnparsed([])
+    setSaveErrors({}); setSavedIndices(new Set())
     try {
       const { data } = await api.post<DraftResponse>('/sa/ai-timeline-draft', {
         description: description.trim(),
         timeline_id: timelineId,
         crop_cosh_id: cropCoshId || null,
+        crop_measure: cropMeasure || null,
       })
       setDrafts(data.drafts || [])
       setUnparsed(data.unparsed_segments || [])
@@ -149,23 +163,67 @@ export function TimelineDraftPanel({
   }
 
   function draftToCreateBody(d: DraftPractice) {
+    // Walk the elements dict and build the create-payload elements
+    // array. The backend's L2 element validator will reject missing
+    // mandatory fields with a MISSING_MANDATORY 422 — that surfaces
+    // as a per-card error and the CM Edits to fill them.
+    //
+    // 2026-12-27 — special handling for frequency fields (FERTIGATION_
+    // INTERVAL / IRRIGATION_INTERVAL / REPEAT_INTERVAL): the backend
+    // reads frequency_days off the top-level body (not elements), so
+    // we extract any *_INTERVAL value from the elements dict and set
+    // it on both frequency_days AND the element row (the save path
+    // double-books it for save-time consistency).
     const elements: { element_type: string; value?: string; cosh_ref?: string; unit_cosh_id?: string }[] = []
-    if (d.title) elements.push({ element_type: 'TITLE', value: d.title })
-    if (d.common_name_cosh_id) elements.push({ element_type: 'COMMON_NAME', cosh_ref: d.common_name_cosh_id })
-    if (d.application_method_cosh_id) elements.push({ element_type: 'APPLICATION_METHOD', cosh_ref: d.application_method_cosh_id })
-    if (d.dosage_qty) elements.push({ element_type: 'DOSAGE', value: d.dosage_qty })
-    if (d.dosage_unit_cosh_id) elements.push({ element_type: 'DOSAGE_UNIT', cosh_ref: d.dosage_unit_cosh_id })
-    if (d.instructions) elements.push({ element_type: 'INSTRUCTIONS', value: d.instructions })
+    let frequency_days: number | null = null
+    for (const [name, ev] of Object.entries(d.elements || {})) {
+      if (!ev) continue
+      if (ev.cosh_ref) {
+        elements.push({ element_type: name, cosh_ref: ev.cosh_ref })
+      } else if (ev.value) {
+        elements.push({ element_type: name, value: ev.value })
+        if (name.endsWith('_INTERVAL')) {
+          const n = parseInt(ev.value, 10)
+          if (!Number.isNaN(n)) frequency_days = n
+        }
+      }
+      // ev with only `hint` → dropdown field Claude couldn't resolve;
+      // omit from save (would fail validation anyway). CM fills via Edit.
+    }
     return {
       l0_type: d.l0,
-      l1_type: d.l1 || '',
-      l2_type: d.l2 || '',
+      l1_type: d.l1,
+      l2_type: d.l2,
       display_order: 0,
       is_special_input: false,
       is_brand_locked: false,
-      frequency_days: d.frequency_days,
+      frequency_days,
       elements,
     }
+  }
+
+  function draftToPrefillElementValues(d: DraftPractice): Record<string, string> {
+    // Flatten the elements dict into the modal's elementValues shape
+    // ({FIELD_NAME: cosh_ref | value}). Hints are NOT pre-filled
+    // (modal's dropdown shows blank; CM picks from live cascade).
+    const ev: Record<string, string> = {}
+    for (const [name, elem] of Object.entries(d.elements || {})) {
+      if (!elem) continue
+      if (elem.cosh_ref) ev[name] = elem.cosh_ref
+      else if (elem.value) ev[name] = elem.value
+    }
+    return ev
+  }
+
+  function draftFrequencyDays(d: DraftPractice): number | null {
+    for (const [name, elem] of Object.entries(d.elements || {})) {
+      if (!name.endsWith('_INTERVAL') || !elem) continue
+      if (elem.value) {
+        const n = parseInt(elem.value, 10)
+        if (!Number.isNaN(n)) return n
+      }
+    }
+    return null
   }
 
   async function saveAll() {
@@ -175,7 +233,7 @@ export function TimelineDraftPanel({
     const newErrors: Record<number, string> = {}
     const newlySaved = new Set(savedIndices)
     for (let i = 0; i < drafts.length; i++) {
-      if (newlySaved.has(i)) continue  // skip already-saved on retry
+      if (newlySaved.has(i)) continue
       try {
         await api.post(endpoint, draftToCreateBody(drafts[i]))
         newlySaved.add(i)
@@ -189,16 +247,12 @@ export function TimelineDraftPanel({
     setSaveErrors(newErrors)
     setSavingAll(false)
     if (newlySaved.size === drafts.length && Object.keys(newErrors).length === 0) {
-      // All saved — collapse + reset
-      setDrafts([])
-      setUnparsed([])
-      setDescription('')
-      setExpanded(false)  // next CM session shows "+ Add more" bar
+      setDrafts([]); setUnparsed([]); setDescription('')
+      setExpanded(false)
     }
     onSaveComplete()
   }
 
-  // ── Collapsed bar (populated timeline + no drafts in progress) ──
   if (!expanded && drafts.length === 0) {
     return (
       <button
@@ -211,7 +265,6 @@ export function TimelineDraftPanel({
     )
   }
 
-  // ── Expanded panel ──
   const unsavedCount = drafts.length - savedIndices.size
   return (
     <div className="mt-2 rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 space-y-3">
@@ -230,7 +283,7 @@ export function TimelineDraftPanel({
       <textarea
         value={description}
         onChange={e => setDescription(e.target.value)}
-        placeholder="e.g. In the first two weeks after sowing, apply DAP 2 kg per acre once every 2 days via fertigation. Also spray chlorantraniliprole 0.5 ml/L if aphids appear on new shoots, repeat after 10 days."
+        placeholder="e.g. In the first two weeks after sowing, apply DAP 2 kg per acre once every 2 days via fertigation. Also spray chlorantraniliprole 0.5 ml/L if aphids appear on new shoots, repeat after 10 days. Check for fruit borer every 3 days."
         rows={4}
         className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 resize-y bg-white"
       />
@@ -257,18 +310,25 @@ export function TimelineDraftPanel({
           {drafts.map((d, idx) => {
             const isSaved = savedIndices.has(idx)
             const err = saveErrors[idx]
+            // Build the compact field summary (first 3 non-null headline fields)
+            const chips: { label: string; display: string }[] = []
+            for (const fieldName of CARD_SUMMARY_FIELDS) {
+              if (chips.length >= 3) break
+              const ev = d.elements[fieldName]
+              const disp = elementDisplay(ev)
+              if (disp) chips.push({ label: labelFromId(fieldName), display: disp })
+            }
+            const instructions = d.elements['INSTRUCTIONS']?.value
             return (
               <div key={idx}
                 className={`rounded-lg border p-2.5 text-xs ${
-                  isSaved
-                    ? 'border-emerald-200 bg-emerald-50/60'
-                    : err
-                      ? 'border-rose-200 bg-rose-50/40'
+                  isSaved ? 'border-emerald-200 bg-emerald-50/60'
+                    : err ? 'border-rose-200 bg-rose-50/40'
                       : 'border-slate-200 bg-white'
                 }`}>
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="inline-block px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-medium text-[10px]">
                         {labelFromId(d.l2)}
                       </span>
@@ -276,39 +336,22 @@ export function TimelineDraftPanel({
                         <span className="text-[10px] font-semibold text-emerald-700">✓ Saved</span>
                       )}
                     </div>
-                    <div className="mt-1 text-slate-700">
-                      {d.common_name_cosh_id ? (
-                        <span>Chemical: <span className="font-mono text-slate-500">[resolved]</span></span>
-                      ) : d.common_name_hint ? (
-                        <span>Chemical: <span className="font-medium">{d.common_name_hint}</span> <span className="text-slate-400">(pick in form)</span></span>
-                      ) : null}
-                      {(d.dosage_qty || d.dosage_unit_cosh_id || d.dosage_unit_hint) && (
-                        <span className="ml-2">
-                          Dose: <span className="font-medium">{d.dosage_qty || '?'}</span>
-                          {' '}
-                          {d.dosage_unit_cosh_id
-                            ? <span className="font-mono text-slate-500">[unit resolved]</span>
-                            : d.dosage_unit_hint ? <span className="font-medium">{d.dosage_unit_hint}</span> : ''}
+                    <div className="mt-1 text-slate-700 flex flex-wrap gap-x-3 gap-y-0.5">
+                      {chips.map((c, i) => (
+                        <span key={i}>
+                          <span className="text-slate-400">{c.label}:</span>{' '}
+                          <span className="font-medium">{c.display}</span>
                         </span>
-                      )}
-                      {d.application_method_cosh_id ? (
-                        <span className="ml-2">Method: <span className="font-mono text-slate-500">[resolved]</span></span>
-                      ) : d.application_method_hint ? (
-                        <span className="ml-2">Method: <span className="font-medium">{d.application_method_hint}</span></span>
-                      ) : null}
-                      {typeof d.frequency_days === 'number' && (
-                        <span className="ml-2">Every {d.frequency_days} days</span>
+                      ))}
+                      {chips.length === 0 && (
+                        <span className="text-slate-400 italic">(No structured fields extracted)</span>
                       )}
                     </div>
-                    {d.instructions && (
-                      <p className="mt-1 text-slate-500 italic text-[11px]">{d.instructions}</p>
+                    {instructions && (
+                      <p className="mt-1 text-slate-500 italic text-[11px]">{instructions}</p>
                     )}
-                    {(d.brand_hint || d.manufacturer_hint) && (
-                      <p className="mt-1 text-[10px] text-slate-500">
-                        {d.brand_hint && <>Brand hint: <span className="font-medium">{d.brand_hint}</span> </>}
-                        {d.manufacturer_hint && <>· Manufacturer hint: <span className="font-medium">{d.manufacturer_hint}</span></>}
-                        <span className="text-slate-400"> (pick in form)</span>
-                      </p>
+                    {d.confidence_note && (
+                      <p className="mt-1 text-[10px] text-amber-700">⚑ {d.confidence_note}</p>
                     )}
                     {d.label_claim_flag && (
                       <div className="mt-1.5 rounded border border-amber-300 bg-amber-50 p-2">
@@ -345,7 +388,7 @@ export function TimelineDraftPanel({
         </div>
       )}
 
-      {/* Unparsed segments — things Claude couldn't map to a taxonomy */}
+      {/* Unparsed segments */}
       {unparsed.length > 0 && (
         <div className="space-y-1.5 pt-2 border-t border-indigo-100">
           <p className="text-[10px] font-semibold text-slate-500 uppercase tracking-wide">Not drafted — add manually if needed:</p>
@@ -364,29 +407,16 @@ export function TimelineDraftPanel({
             onClick={saveAll}
             disabled={savingAll || unsavedCount === 0}
             className="px-4 py-2 rounded-lg text-sm font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-40">
-            {savingAll
-              ? 'Saving…'
-              : unsavedCount === 0
-                ? 'All saved'
+            {savingAll ? 'Saving…'
+              : unsavedCount === 0 ? 'All saved'
                 : `Save ${unsavedCount} practice${unsavedCount === 1 ? '' : 's'}`}
           </button>
         </div>
       )}
 
-      {/* Edit-a-draft modal — opens the shared PracticeFormModal
-          pre-populated with the draft's resolved values. CM fills any
-          missing mandatory elements (brand / formulation cascade from
-          the already-resolved common_name) and saves via the normal
-          flow. After save, the draft is marked saved + removed. */}
+      {/* Edit-a-draft modal */}
       {editingIdx !== null && drafts[editingIdx] && (() => {
         const d = drafts[editingIdx]
-        const ev: Record<string, string> = {}
-        if (d.title) ev['TITLE'] = d.title
-        if (d.common_name_cosh_id) ev['COMMON_NAME'] = d.common_name_cosh_id
-        if (d.application_method_cosh_id) ev['APPLICATION_METHOD'] = d.application_method_cosh_id
-        if (d.dosage_unit_cosh_id) ev['DOSAGE_UNIT'] = d.dosage_unit_cosh_id
-        if (d.dosage_qty) ev['DOSAGE'] = d.dosage_qty
-        if (d.instructions) ev['INSTRUCTIONS'] = d.instructions
         return (
           <PracticeFormModal
             open={true}
@@ -396,15 +426,13 @@ export function TimelineDraftPanel({
             pipe={pipe}
             prefill={{
               l0: d.l0,
-              l1: d.l1 || '',
-              l2: d.l2 || '',
-              elementValues: ev,
-              frequency_days: d.frequency_days,
+              l1: d.l1,
+              l2: d.l2,
+              elementValues: draftToPrefillElementValues(d),
+              frequency_days: draftFrequencyDays(d),
             }}
             onClose={() => setEditingIdx(null)}
             onSaved={() => {
-              // Mark this draft saved + close modal; parent reloads
-              // the timeline's practice list.
               const idx = editingIdx
               setEditingIdx(null)
               if (idx !== null) {
