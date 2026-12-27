@@ -89,15 +89,22 @@ function labelFromId(s: string | null): string {
 // wins; cap display at ~3 chips. Covers the fields CMs care about at
 // a glance across the main patterns.
 const CARD_SUMMARY_FIELDS = [
+  // Primary identifiers
   'COMMON_NAME', 'TITLE', 'PLANTING_MATERIAL', 'ITK_NAME', 'MATURITY_INDEX',
+  // Pesticide / fertilizer product fields
   'BRAND_NAME', 'MANUFACTURER', 'FORMULATION', 'AI_CONCENTRATION',
+  // NPK (Pattern H + I — Chemical Fertilizers NPK Dosages / Fertigation NPK)
+  'N_DOSAGE', 'P_DOSAGE', 'K_DOSAGE', 'UNIT',
+  // Application + headline numerics across other patterns
   'APPLICATION_METHOD',
   'DOSAGE', 'QUANTITY', 'DISTANCE', 'TEMPERATURE', 'TIME',
   'DEPTH_OF_SOWING', 'NO_OF_SEEDLINGS_PER_HILL', 'NO_OF_SEEDS_PER_HOLE',
   'NUMBER_OF_PLANTS', 'IRRIGATION_DURATION',
   'BED_WIDTH', 'PIT_LENGTH',
+  // Repeat/frequency tails
   'FERTIGATION_INTERVAL', 'IRRIGATION_INTERVAL', 'REPEAT_INTERVAL',
 ]
+const CARD_SUMMARY_MAX = 5
 
 function elementDisplay(ev: ElementValue | undefined): string | null {
   if (!ev) return null
@@ -327,10 +334,11 @@ export function TimelineDraftPanel({
           {drafts.map((d, idx) => {
             const isSaved = savedIndices.has(idx)
             const err = saveErrors[idx]
-            // Build the compact field summary (first 3 non-null headline fields)
+            // Build the compact field summary (first N non-null headline fields;
+            // cap at CARD_SUMMARY_MAX to keep card compact but still show NPK triples)
             const chips: { label: string; display: string }[] = []
             for (const fieldName of CARD_SUMMARY_FIELDS) {
-              if (chips.length >= 3) break
+              if (chips.length >= CARD_SUMMARY_MAX) break
               const ev = d.elements[fieldName]
               const disp = elementDisplay(ev)
               if (disp) chips.push({ label: labelFromId(fieldName), display: disp })
