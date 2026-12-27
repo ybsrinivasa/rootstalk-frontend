@@ -214,18 +214,51 @@ export function TimelineDraftPanel({
   }
 
   function deleteDraft(idx: number) {
+    // If the draft is part of a relation or CQ, warn before dropping —
+    // silent removal has surprised CMs who expected the relation to
+    // survive (2026-12-27 bug: deleting the dedup-flagged phosphorus
+    // draft silently nuked the AND relation).
+    const inRels = relations.filter(r => r.practice_indices.includes(idx))
+    const inCqs = cqs.filter(q => q.bindings.some(
+      b => b.target === 'practice' && b.index === idx,
+    ))
+    if (inRels.length > 0 || inCqs.length > 0) {
+      const warnings: string[] = []
+      for (const rel of inRels) {
+        const survivors = rel.practice_indices.filter(i => i !== idx).length
+        if (survivors >= 2) {
+          warnings.push(`${rel.relation_type} relation will be trimmed to ${survivors} practice${survivors === 1 ? '' : 's'}.`)
+        } else {
+          warnings.push(`${rel.relation_type} relation will be dropped (only ${survivors} practice would remain).`)
+        }
+      }
+      for (const cq of inCqs) {
+        warnings.push(`Question "${cq.question_text}" will lose its binding to this practice.`)
+      }
+      const ok = typeof window !== 'undefined' && window.confirm(
+        `Delete this draft?\n\n${warnings.join('\n')}`,
+      )
+      if (!ok) return
+    }
+
     setDrafts(ds => ds.filter((_, i) => i !== idx))
     setSaveErrors(prev => {
       const next = { ...prev }
       delete next[idx]
       return next
     })
-    // When a draft is removed, any relation/CQ that referenced it becomes
-    // dangling. Drop those entirely — CM can re-draft or author manually.
-    setRelations(rs => rs.filter(r => !r.practice_indices.includes(idx)).map(r => ({
-      ...r,
-      practice_indices: r.practice_indices.map(i => (i > idx ? i - 1 : i)),
-    })))
+    // Trim relations: remove the deleted index, keep relation if >= 2
+    // survivors remain; shift remaining indices down.
+    setRelations(rs => rs
+      .map(r => {
+        const survivors = r.practice_indices.filter(i => i !== idx)
+        if (survivors.length < 2) return null
+        return {
+          ...r,
+          practice_indices: survivors.map(i => (i > idx ? i - 1 : i)),
+        }
+      })
+      .filter((r): r is DraftRelation => r !== null))
     setCqs(qs => qs.map(q => ({
       ...q,
       bindings: q.bindings
