@@ -62,9 +62,16 @@ interface UnparsedSegment {
   reason: string
 }
 
+interface SkippedDuplicate {
+  text: string
+  existing_summary: string
+  reason: string
+}
+
 interface DraftResponse {
   drafts: DraftPractice[]
   unparsed_segments: UnparsedSegment[]
+  skipped_duplicates: SkippedDuplicate[]
 }
 
 interface Props {
@@ -124,6 +131,7 @@ export function TimelineDraftPanel({
   const [error, setError] = useState('')
   const [drafts, setDrafts] = useState<DraftPractice[]>([])
   const [unparsed, setUnparsed] = useState<UnparsedSegment[]>([])
+  const [skipped, setSkipped] = useState<SkippedDuplicate[]>([])
   const [savingAll, setSavingAll] = useState(false)
   const [saveErrors, setSaveErrors] = useState<Record<number, string>>({})
   const [savedIndices, setSavedIndices] = useState<Set<number>>(new Set())
@@ -140,7 +148,7 @@ export function TimelineDraftPanel({
   async function handleDraft() {
     if (!description.trim()) return
     setBusy(true); setError('')
-    setDrafts([]); setUnparsed([])
+    setDrafts([]); setUnparsed([]); setSkipped([])
     setSaveErrors({}); setSavedIndices(new Set())
     try {
       const { data } = await api.post<DraftResponse>('/sa/ai-timeline-draft', {
@@ -151,6 +159,7 @@ export function TimelineDraftPanel({
       })
       setDrafts(data.drafts || [])
       setUnparsed(data.unparsed_segments || [])
+      setSkipped(data.skipped_duplicates || [])
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: { message?: string } | string } } }
       const d = e?.response?.data?.detail
@@ -271,7 +280,7 @@ export function TimelineDraftPanel({
     setSaveErrors(newErrors)
     setSavingAll(false)
     if (newlySaved.size === drafts.length && Object.keys(newErrors).length === 0) {
-      setDrafts([]); setUnparsed([]); setDescription('')
+      setDrafts([]); setUnparsed([]); setSkipped([]); setDescription('')
       setExpanded(false)
     }
     onSaveComplete()
@@ -410,6 +419,22 @@ export function TimelineDraftPanel({
               </div>
             )
           })}
+        </div>
+      )}
+
+      {/* Skipped duplicates — segments that already exist as practices in
+          this timeline. Rendered differently from unparsed so CM sees
+          the AI consciously chose NOT to redraft these. */}
+      {skipped.length > 0 && (
+        <div className="space-y-1.5 pt-2 border-t border-indigo-100">
+          <p className="text-[10px] font-semibold text-emerald-700 uppercase tracking-wide">Already in this timeline — not drafted again:</p>
+          {skipped.map((s, i) => (
+            <div key={i} className="rounded border border-emerald-200 bg-emerald-50/40 p-2 text-[11px]">
+              <p className="text-slate-700 italic">&ldquo;{s.text}&rdquo;</p>
+              <p className="text-emerald-700 mt-0.5">↳ matches: <span className="font-mono">{s.existing_summary}</span></p>
+              {s.reason && <p className="text-slate-400 mt-0.5">{s.reason}</p>}
+            </div>
+          ))}
         </div>
       )}
 
