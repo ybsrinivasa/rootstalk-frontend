@@ -141,9 +141,11 @@ export default function LoginPage() {
                 {info && <div className="text-sm text-green-700 bg-green-50 border border-green-200 rounded-lg px-4 py-2">{info}</div>}
                 <input value={forgotOtp} onChange={e => setForgotOtp(e.target.value)}
                   required maxLength={6} placeholder="6-digit code"
+                  inputMode="numeric" autoComplete="one-time-code"
                   className={`${inputCls} font-mono tracking-widest text-center`} />
                 <input type="password" value={forgotNew} onChange={e => setForgotNew(e.target.value)}
                   required placeholder="New password (min 8 chars)"
+                  autoComplete="new-password"
                   className={inputCls} />
                 {error && <div className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-2">{error}</div>}
                 <button type="submit" disabled={loading}
@@ -200,9 +202,11 @@ export default function LoginPage() {
             <form onSubmit={handlePasswordLogin} className="space-y-4">
               <input type="email" value={email} onChange={e => setEmail(e.target.value)}
                 required autoFocus placeholder="your@email.com"
+                name="email" autoComplete="email"
                 className={inputCls} />
               <input type="password" value={password} onChange={e => setPassword(e.target.value)}
                 required placeholder="Password"
+                name="password" autoComplete="current-password"
                 className={inputCls} />
               {error && <div className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-2">{error}</div>}
               <button type="submit" disabled={loading}
